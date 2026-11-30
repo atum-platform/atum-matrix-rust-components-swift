@@ -18,7 +18,7 @@ use the upstream package.
 | `26.10.15-atum.1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `aa109efa75a20d8cbb6097d83342680dd969e7d9b78050ab567077b0f25c8c84` |
 | `26.10.15-atum.2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `0367555a1b7a1f0e775037ba1db2b9d93320255eb4919bcf781b32d3a9ada9c2` |
 | `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652` |
-| `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
+| `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.

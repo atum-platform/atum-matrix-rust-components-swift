@@ -139,3 +139,7 @@ The repository now permits UniFFI's trailing spaces in generated Swift. The
 retained bundle was verified against its receipt and reused byte for byte for
 publication. Its archive SHA-256 is
 `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652`.
+
+## RC2 hosted verification
+
+Matrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/46406143995). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52.

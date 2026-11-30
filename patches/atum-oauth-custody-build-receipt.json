@@ -1,9 +1,9 @@
 {
-  "distributionInputRevision": "808f4c28e6809d813125dee8c4d2687488c99706",
+  "distributionInputRevision": "addb8ffcfb8404b07db4c8bb4b59b67f3f17fc77",
   "upstreamRevision": "97a1589b70bd122c1d66e0d68ea008d8554076a5",
   "patchSHA256": {
     "atum-phone.patch": "d7b68182ed249fbc27b0993eedd7390c389ad844a121172727d34284b9247694",
-    "atum-oauth-custody.patch": "8c0eafe23e084a31eb8d0aebfc492842cc9e7c1f589dab24a0b7c90ec7425256"
+    "atum-oauth-custody.patch": "514633dcf28daed1cf21df66c38d5990802f5253c4f64cd658c5a883c92372ad"
   },
   "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
   "xcode": "Xcode 26.6\nBuild version 17F113",
@@ -12,14 +12,14 @@
     "aarch64-apple-ios-sim"
   ],
   "swiftSimulatorLink": "passed",
-  "zipSHA256": "fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652",
+  "zipSHA256": "c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52",
   "generatedSwiftSHA256": {
     "matrix_sdk.swift": "630bf4cc8e529c67f48628769b233b01c3348f358f68054f243772ab40e942d3",
     "matrix_sdk_base.swift": "89dd8ec013e0d397071472e81990e65a74290d754fcb140c7a723a4e865da3c8",
     "matrix_sdk_common.swift": "0f6bf9e98bd74c8d178c4102046d1d0e1c3822d68331b5ce9e222433206781f4",
     "matrix_sdk_contentscanner.swift": "61acddd004bdac0fc6a496e806652491218fa2961f93ff33503ac26bee5bd5e5",
     "matrix_sdk_crypto.swift": "02b662f54e12ea618a856396e3aef749eac93706dc9d6af612d64deec1f68324",
-    "matrix_sdk_ffi.swift": "c340e78c8ece356a0fd58f350a9ab4c72495d9f43161ae95b34f642ed7cde2a2",
+    "matrix_sdk_ffi.swift": "3ad99d06cbe30b1566a1ddc89a3abc29d9838ba6321a907e3a973975f53053ae",
     "matrix_sdk_sqlite.swift": "9d9f94afa6313dc2a62ba19b37bfb502bba0021146fbf0f3bb7118eaa6bf2cf1",
     "matrix_sdk_ui.swift": "e23c4e02c41d934016a8e998714340ef630d896fd8b004e7facf5423168db8d2",
     "ruma_events.swift": "e916f5df83a84e45a758738cbde941599ddec4f1314863e3cec174c8e5e5796c"

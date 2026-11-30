@@ -1267,6 +1267,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func loginWithOauthCallbackWithCustody(callbackUrl: String, endpoints: OAuthValidatedEndpoints, attemptId: String, custody: OAuthIssuedTokenCustody) async throws 
     
     /**
+     * Journal the exchange before the POST and stage custody before using tokens.
+     */
+    func loginWithOauthCallbackWithJournal(callbackUrl: String, endpoints: OAuthValidatedEndpoints, attemptId: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal) async throws 
+    
+    /**
      * Log the current user out.
      */
     func logout() async throws 
@@ -1361,6 +1366,13 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * `matrix_sdk_ui::sync_service::SyncService`.
      */
     func pause() async throws 
+    
+    /**
+     * Retry a pending code exchange once using independently pinned values.
+     * Call with a fresh client after reconciling matching staged custody, and
+     * serialize against other use of this attempt.
+     */
+    func recoverLostOauthExchange(exchange: OAuthPendingExchange, tokenEndpoint: String, clientId: String, redirectUri: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal) async throws  -> OAuthExchangeRecovery
     
     /**
      * Register a handler for notifications generated from sync responses.
@@ -3016,6 +3028,25 @@ open func loginWithOauthCallbackWithCustody(callbackUrl: String, endpoints: OAut
 }
     
     /**
+     * Journal the exchange before the POST and stage custody before using tokens.
+     */
+open func loginWithOauthCallbackWithJournal(callbackUrl: String, endpoints: OAuthValidatedEndpoints, attemptId: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_login_with_oauth_callback_with_journal(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(callbackUrl),FfiConverterTypeOAuthValidatedEndpoints_lower(endpoints),FfiConverterString.lower(attemptId),FfiConverterTypeOAuthIssuedTokenCustody_lower(custody),FfiConverterTypeOAuthExchangeJournal_lower(journal)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeOAuthError_lift
+        )
+}
+    
+    /**
      * Log the current user out.
      */
 open func logout()async throws   {
@@ -3226,6 +3257,27 @@ open func pause()async throws   {
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Retry a pending code exchange once using independently pinned values.
+     * Call with a fresh client after reconciling matching staged custody, and
+     * serialize against other use of this attempt.
+     */
+open func recoverLostOauthExchange(exchange: OAuthPendingExchange, tokenEndpoint: String, clientId: String, redirectUri: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal)async throws  -> OAuthExchangeRecovery  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_recover_lost_oauth_exchange(
+                        self.uniffiCloneHandle(),FfiConverterTypeOAuthPendingExchange_lower(exchange),FfiConverterString.lower(tokenEndpoint),FfiConverterString.lower(clientId),FfiConverterString.lower(redirectUri),FfiConverterTypeOAuthIssuedTokenCustody_lower(custody),FfiConverterTypeOAuthExchangeJournal_lower(journal)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeOAuthExchangeRecovery_lift,
+            errorHandler: FfiConverterTypeOAuthError_lift
         )
 }
     
@@ -9849,6 +9901,244 @@ public func FfiConverterTypeNotificationSettings_lift(_ handle: UInt64) throws -
 #endif
 public func FfiConverterTypeNotificationSettings_lower(_ value: NotificationSettings) -> UInt64 {
     return FfiConverterTypeNotificationSettings.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Stores or clears a pending authorization-code exchange.
+ */
+public protocol OAuthExchangeJournal: AnyObject, Sendable {
+    
+    /**
+     * Durably write the entry or clear its attempt when `exchange` is absent.
+     * Return success only after verifying the write or deletion.
+     */
+    func write(attemptId: String, exchange: OAuthPendingExchange?) async throws 
+    
+}
+/**
+ * Stores or clears a pending authorization-code exchange.
+ */
+open class OAuthExchangeJournalImpl: OAuthExchangeJournal, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_oauthexchangejournal(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_oauthexchangejournal(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Durably write the entry or clear its attempt when `exchange` is absent.
+     * Return success only after verifying the write or deletion.
+     */
+open func write(attemptId: String, exchange: OAuthPendingExchange?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_oauthexchangejournal_write(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(attemptId),FfiConverterOptionTypeOAuthPendingExchange.lower(exchange)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeOAuthError_lift
+        )
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceOAuthExchangeJournal {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceOAuthExchangeJournal = UniffiVTableCallbackInterfaceOAuthExchangeJournal(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeOAuthExchangeJournal.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface OAuthExchangeJournal: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeOAuthExchangeJournal.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface OAuthExchangeJournal: handle missing in uniffiClone")
+            }
+        },
+        write: { (
+            uniffiHandle: UInt64,
+            attemptId: RustBuffer,
+            exchange: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteVoid,
+            uniffiCallbackData: UInt64,
+            uniffiOutDroppedCallback: UnsafeMutablePointer<UniffiForeignFutureDroppedCallbackStruct>
+        ) in
+            let makeCall = {
+                () async throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeOAuthExchangeJournal.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.write(
+                     attemptId: try FfiConverterString.lift(attemptId),
+                     exchange: try FfiConverterOptionTypeOAuthPendingExchange.lift(exchange)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: ()) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultVoid(
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultVoid(
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeOAuthError_lower,
+                droppedCallback: uniffiOutDroppedCallback
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceOAuthExchangeJournal> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceOAuthExchangeJournal>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitOAuthExchangeJournal() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_oauthexchangejournal(UniffiCallbackInterfaceOAuthExchangeJournal.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthExchangeJournal: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<OAuthExchangeJournal>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = OAuthExchangeJournal
+
+    public static func lift(_ handle: UInt64) throws -> OAuthExchangeJournal {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return OAuthExchangeJournalImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: OAuthExchangeJournal) -> UInt64 {
+         if let rustImpl = value as? OAuthExchangeJournalImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthExchangeJournal {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: OAuthExchangeJournal, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthExchangeJournal_lift(_ handle: UInt64) throws -> OAuthExchangeJournal {
+    return try FfiConverterTypeOAuthExchangeJournal.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthExchangeJournal_lower(_ value: OAuthExchangeJournal) -> UInt64 {
+    return FfiConverterTypeOAuthExchangeJournal.lower(value)
 }
 
 
@@ -25446,6 +25736,91 @@ public func FfiConverterTypeOAuthCrossSigningResetInfo_lower(_ value: OAuthCross
 
 
 /**
+ * A pending OAuth exchange. Contains credentials and belongs in private durable storage.
+ */
+public struct OAuthPendingExchange: Equatable, Hashable {
+    public var attemptId: String
+    public var authorizationCode: String
+    public var pkceVerifier: String
+    public var redirectUri: String
+    public var clientId: String
+    public var tokenEndpoint: String
+    public var deviceId: String
+    public var authorizationStartedAtMs: UInt64
+    public var lastPreparedAtMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(attemptId: String, authorizationCode: String, pkceVerifier: String, redirectUri: String, clientId: String, tokenEndpoint: String, deviceId: String, authorizationStartedAtMs: UInt64, lastPreparedAtMs: UInt64) {
+        self.attemptId = attemptId
+        self.authorizationCode = authorizationCode
+        self.pkceVerifier = pkceVerifier
+        self.redirectUri = redirectUri
+        self.clientId = clientId
+        self.tokenEndpoint = tokenEndpoint
+        self.deviceId = deviceId
+        self.authorizationStartedAtMs = authorizationStartedAtMs
+        self.lastPreparedAtMs = lastPreparedAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OAuthPendingExchange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthPendingExchange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthPendingExchange {
+        return
+            try OAuthPendingExchange(
+                attemptId: FfiConverterString.read(from: &buf), 
+                authorizationCode: FfiConverterString.read(from: &buf), 
+                pkceVerifier: FfiConverterString.read(from: &buf), 
+                redirectUri: FfiConverterString.read(from: &buf), 
+                clientId: FfiConverterString.read(from: &buf), 
+                tokenEndpoint: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                authorizationStartedAtMs: FfiConverterUInt64.read(from: &buf), 
+                lastPreparedAtMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OAuthPendingExchange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.attemptId, into: &buf)
+        FfiConverterString.write(value.authorizationCode, into: &buf)
+        FfiConverterString.write(value.pkceVerifier, into: &buf)
+        FfiConverterString.write(value.redirectUri, into: &buf)
+        FfiConverterString.write(value.clientId, into: &buf)
+        FfiConverterString.write(value.tokenEndpoint, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterUInt64.write(value.authorizationStartedAtMs, into: &buf)
+        FfiConverterUInt64.write(value.lastPreparedAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthPendingExchange_lift(_ buf: RustBuffer) throws -> OAuthPendingExchange {
+    return try FfiConverterTypeOAuthPendingExchange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthPendingExchange_lower(_ value: OAuthPendingExchange) -> RustBuffer {
+    return FfiConverterTypeOAuthPendingExchange.lower(value)
+}
+
+
+/**
  * OAuth endpoint strings independently validated for this login attempt.
  */
 public struct OAuthValidatedEndpoints: Equatable, Hashable {
@@ -39933,6 +40308,104 @@ public func FfiConverterTypeOAuthError_lift(_ buf: RustBuffer) throws -> OAuthEr
 public func FfiConverterTypeOAuthError_lower(_ value: OAuthError) -> RustBuffer {
     return FfiConverterTypeOAuthError.lower(value)
 }
+
+
+/**
+ * Outcome of one lost-exchange recovery invocation.
+ */
+
+public enum OAuthExchangeRecovery: Equatable, Hashable {
+    
+    /**
+     * Retry timestamp in Unix milliseconds. Reload the current record before trying again.
+     */
+    case deferred(retryAfterMs: UInt64
+    )
+    /**
+     * MAS returned HTTP 400 invalid_grant and the pending record was cleared.
+     */
+    case freshSignInRequired
+    /**
+     * The replay issued tokens, custody succeeded, and login completed.
+     */
+    case signedIn
+    /**
+     * Grant retention cannot be assumed. The pending record was retained.
+     */
+    case unresolved
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OAuthExchangeRecovery: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthExchangeRecovery: FfiConverterRustBuffer {
+    typealias SwiftType = OAuthExchangeRecovery
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthExchangeRecovery {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .deferred(retryAfterMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 2: return .freshSignInRequired
+        
+        case 3: return .signedIn
+        
+        case 4: return .unresolved
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OAuthExchangeRecovery, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .deferred(retryAfterMs):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt64.write(retryAfterMs, into: &buf)
+            
+        
+        case .freshSignInRequired:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .signedIn:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unresolved:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthExchangeRecovery_lift(_ buf: RustBuffer) throws -> OAuthExchangeRecovery {
+    return try FfiConverterTypeOAuthExchangeRecovery.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthExchangeRecovery_lower(_ value: OAuthExchangeRecovery) -> RustBuffer {
+    return FfiConverterTypeOAuthExchangeRecovery.lower(value)
+}
+
 
 
 
@@ -56607,6 +57080,30 @@ fileprivate struct FfiConverterOptionTypeNotificationPowerLevels: FfiConverterRu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeOAuthPendingExchange: FfiConverterRustBuffer {
+    typealias SwiftType = OAuthPendingExchange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOAuthPendingExchange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOAuthPendingExchange.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePassPhrase: FfiConverterRustBuffer {
     typealias SwiftType = PassPhrase?
 
@@ -60475,6 +60972,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_login_with_oauth_callback_with_custody() != 3889) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_login_with_oauth_callback_with_journal() != 36649) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_logout() != 12942) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -60503,6 +61003,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_pause() != 8061) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_recover_lost_oauth_exchange() != 33437) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_register_notification_handler() != 19168) {
@@ -60704,6 +61207,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_mediafilehandle_persist() != 65270) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_oauthexchangejournal_write() != 48033) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_oauthissuedtokencustody_stage() != 36661) {
@@ -62198,6 +62704,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitOAuthExchangeJournal()
     uniffiCallbackInitOAuthIssuedTokenCustody()
     uniffiCallbackInitAccountDataListener()
     uniffiCallbackInitBackupStateListener()
