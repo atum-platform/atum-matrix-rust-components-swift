@@ -107,3 +107,15 @@ This SDK branch has no changes to the phone pin or to Shell and MAS. Local
 checks cover patch application, Rust formatting, workflow lint and manifest
 parsing. The Mac's available swap was below the requested threshold, so
 compilation and Rust tests run in the hosted workflow.
+
+## Hosted verification
+
+The [AUTH-A2 Actions run](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/46392797295)
+passed all 16 Matrix OAuth unit tests at `808f4c28e6809d813125dee8c4d2687488c99706`.
+GitHub-hosted `macos-26` built both arm64 slices with Rust 1.96.0 and Xcode
+26.6, regenerated the Swift bindings, and linked the simulator package.
+The automated publication step failed its whitespace check on generator output.
+The repository now permits UniFFI's trailing spaces in generated Swift. The
+retained bundle was verified against its receipt and reused byte for byte for
+publication. Its archive SHA-256 is
+`fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652`.

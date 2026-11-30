@@ -1,0 +1,2 @@
+# Preserve UniFFI's generated Swift bytes for the build receipt.
+Sources/MatrixRustSDK/*.swift whitespace=-blank-at-eol
