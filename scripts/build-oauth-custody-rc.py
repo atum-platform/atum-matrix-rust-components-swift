@@ -80,8 +80,13 @@ def main(source, bundle):
         binding = (swift_sources / "matrix_sdk_ffi.swift").read_text()
         for marker in (
             "func loginWithOauthCallbackWithCustody(",
+            "func loginWithOauthCallbackWithJournal(",
+            "func recoverLostOauthExchange(",
             "struct OAuthValidatedEndpoints",
+            "struct OAuthPendingExchange",
             "protocol OAuthIssuedTokenCustody",
+            "protocol OAuthExchangeJournal",
+            "enum OAuthExchangeRecovery",
             "func fetchGlobalAccountDataRaw(",
         ):
             if marker not in binding:

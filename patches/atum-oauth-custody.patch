@@ -1,5 +1,5 @@
 diff --git a/bindings/matrix-sdk-ffi/src/authentication.rs b/bindings/matrix-sdk-ffi/src/authentication.rs
-index 4b8d77efe2048dd92c2b598c8109d815a4db5039..ed120fe893cce0b7c37ad2575959622e5aa04db8 100644
+index 4b8d77e..ed120fe 100644
 --- a/bindings/matrix-sdk-ffi/src/authentication.rs
 +++ b/bindings/matrix-sdk-ffi/src/authentication.rs
 @@ -27,6 +27,7 @@ use matrix_sdk::{
@@ -141,18 +141,32 @@ index 4b8d77efe2048dd92c2b598c8109d815a4db5039..ed120fe893cce0b7c37ad2575959622e
      }
  }
 diff --git a/bindings/matrix-sdk-ffi/src/client.rs b/bindings/matrix-sdk-ffi/src/client.rs
-index 84cf33977353b9d8720aa7b9f83d2c8ce7c80287..d2f71aed2ea59186e3074629ce3eacf004491988 100644
+index 84cf339..e19e489 100644
 --- a/bindings/matrix-sdk-ffi/src/client.rs
 +++ b/bindings/matrix-sdk-ffi/src/client.rs
-@@ -31,6 +31,7 @@ use matrix_sdk::{
+@@ -30,7 +30,10 @@ use matrix_sdk::{
+     Account, AuthApi, AuthSession, Client as MatrixClient, Error, SessionChange, SessionTokens,
      ToDeviceMessage as SdkToDeviceMessage,
      authentication::oauth::{
-         ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError, OAuthSession,
+-        ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError, OAuthSession,
++        ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError,
++        OAuthExchangeRecovery as SdkOAuthExchangeRecovery,
++        OAuthPendingExchange as SdkOAuthPendingExchange, OAuthSession,
 +        OAuthValidatedEndpoints as SdkOAuthValidatedEndpoints,
      },
      deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
      event_cache::SearchBackfillStrategy,
-@@ -359,6 +360,30 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
+@@ -66,7 +69,8 @@ use matrix_sdk::{
+ #[cfg(feature = "experimental-x509-identity-verification")]
+ use matrix_sdk_base::crypto::x509::RawX509Signature;
+ use matrix_sdk_common::{
+-    SendOutsideWasm, SyncOutsideWasm, cross_process_lock::CrossProcessLockConfig, stream::StreamExt,
++    BoxFuture, SendOutsideWasm, SyncOutsideWasm, cross_process_lock::CrossProcessLockConfig,
++    stream::StreamExt,
+ };
+ use matrix_sdk_ui::{
+     notification_client::{
+@@ -359,6 +363,131 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
      fn verify(&self, message: Vec<u8>, sig: RawX509Signature) -> bool;
  }
 
@@ -180,10 +194,111 @@ index 84cf33977353b9d8720aa7b9f83d2c8ce7c80287..d2f71aed2ea59186e3074629ce3eacf0
 +    ) -> Result<(), OAuthError>;
 +}
 +
++/// A pending OAuth exchange. Contains credentials and belongs in private durable storage.
++#[derive(uniffi::Record)]
++pub struct OAuthPendingExchange {
++    pub attempt_id: String,
++    pub authorization_code: String,
++    pub pkce_verifier: String,
++    pub redirect_uri: String,
++    pub client_id: String,
++    pub token_endpoint: String,
++    pub device_id: String,
++    pub authorization_started_at_ms: u64,
++    pub last_prepared_at_ms: u64,
++}
++
++impl From<SdkOAuthPendingExchange> for OAuthPendingExchange {
++    fn from(exchange: SdkOAuthPendingExchange) -> Self {
++        Self {
++            attempt_id: exchange.attempt_id,
++            authorization_code: exchange.authorization_code,
++            pkce_verifier: exchange.pkce_verifier,
++            redirect_uri: exchange.redirect_uri,
++            client_id: exchange.client_id,
++            token_endpoint: exchange.token_endpoint,
++            device_id: exchange.device_id,
++            authorization_started_at_ms: exchange.authorization_started_at_ms,
++            last_prepared_at_ms: exchange.last_prepared_at_ms,
++        }
++    }
++}
++
++impl From<OAuthPendingExchange> for SdkOAuthPendingExchange {
++    fn from(exchange: OAuthPendingExchange) -> Self {
++        Self {
++            attempt_id: exchange.attempt_id,
++            authorization_code: exchange.authorization_code,
++            pkce_verifier: exchange.pkce_verifier,
++            redirect_uri: exchange.redirect_uri,
++            client_id: exchange.client_id,
++            token_endpoint: exchange.token_endpoint,
++            device_id: exchange.device_id,
++            authorization_started_at_ms: exchange.authorization_started_at_ms,
++            last_prepared_at_ms: exchange.last_prepared_at_ms,
++        }
++    }
++}
++
++/// Stores or clears a pending authorization-code exchange.
++#[matrix_sdk_ffi_macros::export(foreign)]
++#[cfg_attr(target_family = "wasm", async_trait::async_trait(?Send))]
++#[cfg_attr(not(target_family = "wasm"), async_trait::async_trait)]
++pub trait OAuthExchangeJournal: Send + Sync {
++    /// Durably write the entry or clear its attempt when `exchange` is absent.
++    /// Return success only after verifying the write or deletion.
++    async fn write(
++        &self,
++        attempt_id: String,
++        exchange: Option<OAuthPendingExchange>,
++    ) -> Result<(), OAuthError>;
++}
++
++/// Outcome of one lost-exchange recovery invocation.
++#[derive(uniffi::Enum)]
++pub enum OAuthExchangeRecovery {
++    /// Retry timestamp in Unix milliseconds. Reload the current record before trying again.
++    Deferred { retry_after_ms: u64 },
++    /// MAS returned HTTP 400 invalid_grant and the pending record was cleared.
++    FreshSignInRequired,
++    /// The replay issued tokens, custody succeeded, and login completed.
++    SignedIn,
++    /// Grant retention cannot be assumed. The pending record was retained.
++    Unresolved,
++}
++
++fn stage_issued_tokens(
++    custody: Arc<dyn OAuthIssuedTokenCustody>,
++) -> impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), SdkOAuthError>> {
++    move |attempt_id, tokens| {
++        Box::pin(async move {
++            custody
++                .stage(attempt_id, tokens.access_token, tokens.refresh_token)
++                .await
++                .map_err(|_| SdkOAuthError::CustodyFailed)
++        })
++    }
++}
++
++fn write_exchange_journal(
++    journal: Arc<dyn OAuthExchangeJournal>,
++) -> impl Fn(String, Option<SdkOAuthPendingExchange>) -> BoxFuture<'static, Result<(), SdkOAuthError>>
++{
++    move |attempt_id, exchange| {
++        let journal = journal.clone();
++        Box::pin(async move {
++            journal
++                .write(attempt_id, exchange.map(Into::into))
++                .await
++                .map_err(|_| SdkOAuthError::CustodyFailed)
++        })
++    }
++}
++
  #[derive(Clone, Copy, uniffi::Record)]
  pub struct TransmissionProgress {
      pub current: u64,
-@@ -764,13 +789,52 @@ impl Client {
+@@ -764,13 +893,111 @@ impl Client {
 
      /// Completes the OAuth login process.
      pub async fn login_with_oauth_callback(&self, callback_url: String) -> Result<(), OAuthError> {
@@ -220,25 +335,112 @@ index 84cf33977353b9d8720aa7b9f83d2c8ce7c80287..d2f71aed2ea59186e3074629ce3eacf0
 +                url.into(),
 +                endpoints,
 +                attempt_id,
-+                move |attempt_id, tokens| {
-+                    Box::pin(async move {
-+                        custody
-+                            .stage(attempt_id, tokens.access_token, tokens.refresh_token)
-+                            .await
-+                            .map_err(|_| SdkOAuthError::CustodyFailed)
-+                    })
-+                },
++                stage_issued_tokens(custody),
 +            )
 +            .await?;
 +
 +        Ok(())
 +    }
 +
++    /// Journal the exchange before the POST and stage custody before using tokens.
++    pub async fn login_with_oauth_callback_with_journal(
++        &self,
++        callback_url: String,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        custody: Arc<dyn OAuthIssuedTokenCustody>,
++        journal: Arc<dyn OAuthExchangeJournal>,
++    ) -> Result<(), OAuthError> {
++        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
++        let endpoints = SdkOAuthValidatedEndpoints {
++            issuer: endpoints.issuer,
++            authorization_endpoint: endpoints.authorization_endpoint,
++            token_endpoint: endpoints.token_endpoint,
++            revocation_endpoint: endpoints.revocation_endpoint,
++        };
++        self.inner
++            .oauth()
++            .finish_login_with_journal(
++                url.into(),
++                endpoints,
++                attempt_id,
++                stage_issued_tokens(custody),
++                write_exchange_journal(journal),
++            )
++            .await?;
++        Ok(())
++    }
++
++    /// Retry a pending code exchange once using independently pinned values.
++    /// Call with a fresh client after reconciling matching staged custody, and
++    /// serialize against other use of this attempt.
++    pub async fn recover_lost_oauth_exchange(
++        &self,
++        exchange: OAuthPendingExchange,
++        token_endpoint: String,
++        client_id: String,
++        redirect_uri: String,
++        custody: Arc<dyn OAuthIssuedTokenCustody>,
++        journal: Arc<dyn OAuthExchangeJournal>,
++    ) -> Result<OAuthExchangeRecovery, OAuthError> {
++        let outcome = self
++            .inner
++            .oauth()
++            .recover_lost_oauth_exchange(
++                exchange.into(),
++                &token_endpoint,
++                &client_id,
++                &redirect_uri,
++                stage_issued_tokens(custody),
++                write_exchange_journal(journal),
++            )
++            .await?;
++
++        Ok(match outcome {
++            SdkOAuthExchangeRecovery::Deferred { retry_after_ms } => {
++                OAuthExchangeRecovery::Deferred { retry_after_ms }
++            }
++            SdkOAuthExchangeRecovery::FreshSignInRequired => {
++                OAuthExchangeRecovery::FreshSignInRequired
++            }
++            SdkOAuthExchangeRecovery::SignedIn => OAuthExchangeRecovery::SignedIn,
++            SdkOAuthExchangeRecovery::Unresolved => OAuthExchangeRecovery::Unresolved,
++        })
++    }
++
      /// Create a handler for requesting an existing device to grant login to
      /// this device by way of a QR code.
      ///
+diff --git a/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs b/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
+index 4653423..d97e8b9 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
+@@ -23,7 +23,7 @@ use ruma::{
+ use tracing::{info, instrument};
+ use url::Url;
+
+-use super::{ClientRegistrationData, OAuth, OAuthError};
++use super::{ClientRegistrationData, OAuth, OAuthError, recovery::now_ms};
+ use crate::{Result, authentication::oauth::AuthorizationValidationData};
+
+ /// Builder type used to configure optional settings for authorization with an
+@@ -158,7 +158,13 @@ impl OAuthAuthCodeUrlBuilder {
+
+         data.authorization_data.lock().await.insert(
+             state.clone(),
+-            AuthorizationValidationData { server_metadata, device_id, redirect_uri, pkce_verifier },
++            AuthorizationValidationData {
++                started_at_ms: now_ms(),
++                server_metadata,
++                device_id,
++                redirect_uri,
++                pkce_verifier,
++            },
+         );
+
+         Ok(OAuthAuthorizationData { url, state })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/error.rs b/crates/matrix-sdk/src/authentication/oauth/error.rs
-index 428a7ff279db2608d7201c0ee1c64f07ab2c7617..97b0b2721a48e9b604cba9f888e3042da0b76313 100644
+index 428a7ff..97b0b27 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/error.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/error.rs
 @@ -74,6 +74,18 @@ pub enum OAuthError {
@@ -261,10 +463,10 @@ index 428a7ff279db2608d7201c0ee1c64f07ab2c7617..97b0b2721a48e9b604cba9f888e3042d
      /// while refreshing the access token.
      #[error("failed to refresh token: {0}")]
 diff --git a/crates/matrix-sdk/src/authentication/oauth/http_client.rs b/crates/matrix-sdk/src/authentication/oauth/http_client.rs
-index 02b60e8e23f6fcd288950ed3112fc4c1cce4cbac..3f767467db84c0a6544babcbcfd29b91687ed5d4 100644
+index 02b60e8..d00c1ab 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/http_client.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/http_client.rs
-@@ -20,6 +20,8 @@ use oauth2::{
+@@ -20,10 +20,14 @@ use oauth2::{
  };
  use oauth2_reqwest::ReqwestClient;
 
@@ -273,7 +475,13 @@ index 02b60e8e23f6fcd288950ed3112fc4c1cce4cbac..3f767467db84c0a6544babcbcfd29b91
  /// An HTTP client for making OAuth 2.0 requests.
  #[derive(Debug, Clone)]
  pub(super) struct OAuthHttpClient {
-@@ -32,6 +34,31 @@ pub(super) struct OAuthHttpClient {
+     pub(super) inner: ReqwestClient,
++    /// Limit recovery's interpretation of an OAuth token error to HTTP 400.
++    pub(super) require_token_status: bool,
+     /// Rewrite HTTPS requests to use HTTP instead.
+     ///
+     /// This is a workaround to bypass some checks that require an HTTPS URL,
+@@ -32,6 +36,32 @@ pub(super) struct OAuthHttpClient {
      pub(super) insecure_rewrite_https_to_http: bool,
  }
 
@@ -290,6 +498,7 @@ index 02b60e8e23f6fcd288950ed3112fc4c1cce4cbac..3f767467db84c0a6544babcbcfd29b91
 +
 +        Ok(Self {
 +            inner: ReqwestClient::from(client),
++            require_token_status: false,
 +            #[cfg(test)]
 +            insecure_rewrite_https_to_http: self.insecure_rewrite_https_to_http,
 +        })
@@ -305,10 +514,38 @@ index 02b60e8e23f6fcd288950ed3112fc4c1cce4cbac..3f767467db84c0a6544babcbcfd29b91
  impl<'c> AsyncHttpClient<'c> for OAuthHttpClient {
      type Error = HttpClientError<reqwest::Error>;
 
+@@ -55,7 +85,17 @@ impl<'c> AsyncHttpClient<'c> for OAuthHttpClient {
+                 request
+             };
+
+-            let response = self.inner.call(request).await?;
++            let mut response = self.inner.call(request).await?;
++            if self.require_token_status
++                && !matches!(
++                    response.status(),
++                    http::StatusCode::OK | http::StatusCode::BAD_REQUEST
++                )
++            {
++                // oauth2 otherwise decodes an error body at any status, including
++                // proxy/server errors and redirects. These must keep the journal.
++                response.body_mut().clear();
++            }
+
+             Ok(response)
+         })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/mod.rs b/crates/matrix-sdk/src/authentication/oauth/mod.rs
-index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb555326f5f229 100644
+index 163b6d5..8848ab5 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/mod.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/mod.rs
+@@ -163,7 +163,7 @@
+ use std::sync::OnceLock;
+ #[cfg(feature = "e2e-encryption")]
+ use std::time::Duration;
+-use std::{borrow::Cow, collections::HashMap, fmt, sync::Arc};
++use std::{collections::HashMap, fmt, sync::Arc};
+
+ use as_variant::as_variant;
+ #[cfg(feature = "e2e-encryption")]
 @@ -174,7 +174,7 @@ use error::{
  };
  #[cfg(feature = "e2e-encryption")]
@@ -318,7 +555,29 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
  #[cfg(feature = "e2e-encryption")]
  use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
  use oauth2::{
-@@ -282,6 +282,29 @@ pub struct OAuth {
+@@ -204,6 +204,7 @@ pub mod error;
+ mod http_client;
+ #[cfg(feature = "e2e-encryption")]
+ pub mod qrcode;
++mod recovery;
+ pub mod registration;
+ #[cfg(all(test, not(target_family = "wasm")))]
+ mod tests;
+@@ -215,9 +216,13 @@ use self::qrcode::{
+     GrantLoginWithGeneratedQrCode, GrantLoginWithScannedQrCode, LoginWithGeneratedQrCode,
+     LoginWithQrCode,
+ };
++use self::recovery::{
++    WriteExchangeJournal, exchange_authorization_code, validate_journal_token_endpoint,
++};
+ pub use self::{
+     auth_code_builder::{OAuthAuthCodeUrlBuilder, OAuthAuthorizationData},
+     error::OAuthError,
++    recovery::{OAuthExchangeRecovery, OAuthPendingExchange},
+ };
+ use self::{
+     http_client::OAuthHttpClient,
+@@ -282,10 +287,35 @@ pub struct OAuth {
      http_client: OAuthHttpClient,
  }
 
@@ -343,12 +602,18 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
 +    endpoints: OAuthValidatedEndpoints,
 +    attempt_id: String,
 +    stage: Box<StageIssuedTokens>,
++    journal: Option<Box<WriteExchangeJournal>>,
 +}
 +
  impl OAuth {
      pub(crate) fn new(client: Client) -> Self {
          let http_client = OAuthHttpClient {
-@@ -974,6 +997,35 @@ impl OAuth {
+             inner: ReqwestClient::from(client.inner.http_client.inner.clone()),
++            require_token_status: false,
+             #[cfg(test)]
+             insecure_rewrite_https_to_http: false,
+         };
+@@ -974,6 +1004,67 @@ impl OAuth {
      /// Returns an error if the authorization failed, if a request fails, or if
      /// the client was already logged in with a different session.
      pub async fn finish_login(&self, url_or_query: UrlOrQuery) -> Result<()> {
@@ -372,7 +637,39 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
 +        + Send
 +        + 'static,
 +    ) -> Result<()> {
-+        let custody = IssuedTokenCustody { endpoints, attempt_id, stage: Box::new(stage) };
++        let custody =
++            IssuedTokenCustody { endpoints, attempt_id, stage: Box::new(stage), journal: None };
++        self.finish_login_inner(url_or_query, Some(custody)).await
++    }
++
++    /// Complete a fresh authorization with a durable pre-POST exchange journal.
++    ///
++    /// The journal callback must persist its write or deletion before returning.
++    /// Serialize login and recovery and reconcile durable token custody before
++    /// recovering an attempt. The journal contains credentials.
++    pub async fn finish_login_with_journal(
++        &self,
++        url_or_query: UrlOrQuery,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        stage: impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + 'static,
++        journal: impl Fn(
++            String,
++            Option<OAuthPendingExchange>,
++        ) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + Sync
++        + 'static,
++    ) -> Result<()> {
++        self.require_fresh_recovery_client()?;
++        let custody = IssuedTokenCustody {
++            endpoints,
++            attempt_id,
++            stage: Box::new(stage),
++            journal: Some(Box::new(journal)),
++        };
 +        self.finish_login_inner(url_or_query, Some(custody)).await
 +    }
 +
@@ -384,7 +681,7 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
          let response = AuthorizationResponse::parse_url_or_query(&url_or_query)
              .map_err(|error| OAuthError::from(OAuthAuthorizationCodeError::from(error)))?;
 
-@@ -985,7 +1037,7 @@ impl OAuth {
+@@ -985,7 +1076,7 @@ impl OAuth {
              }
          };
 
@@ -393,7 +690,7 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
          self.load_session(device_id).await
      }
 
-@@ -1068,6 +1120,7 @@ impl OAuth {
+@@ -1068,6 +1159,7 @@ impl OAuth {
      async fn finish_authorization(
          &self,
          auth_code: AuthorizationCode,
@@ -401,7 +698,7 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
      ) -> Result<OwnedDeviceId, OAuthError> {
          let data = self.data().ok_or(OAuthError::NotAuthenticated)?;
          let client_id = data.client_id.clone();
-@@ -1079,21 +1132,50 @@ impl OAuth {
+@@ -1079,21 +1171,67 @@ impl OAuth {
              .remove(&auth_code.state)
              .ok_or(OAuthAuthorizationCodeError::InvalidState)?;
 
@@ -420,50 +717,356 @@ index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb5553
 +        } else {
 +            None
 +        };
-+
-+        // For custody this is the exact URI checked above, from the consumed
-+        // state's metadata. Do not rediscover endpoints during exchange.
-+        let token_uri = TokenUrl::from_url(metadata.token_endpoint.clone());
 
-         let response = OAuthClient::new(client_id)
-             .set_token_uri(token_uri)
-             .exchange_code(oauth2::AuthorizationCode::new(auth_code.code))
-             .set_pkce_verifier(validation_data.pkce_verifier)
-             .set_redirect_uri(Cow::Owned(validation_data.redirect_uri))
+-        let response = OAuthClient::new(client_id)
+-            .set_token_uri(token_uri)
+-            .exchange_code(oauth2::AuthorizationCode::new(auth_code.code))
+-            .set_pkce_verifier(validation_data.pkce_verifier)
+-            .set_redirect_uri(Cow::Owned(validation_data.redirect_uri))
 -            .request_async(self.http_client())
-+            .request_async(custody_http_client.as_ref().unwrap_or(self.http_client()))
-             .await
+-            .await
 -            .map_err(OAuthAuthorizationCodeError::RequestToken)?;
-+            .map_err(|error| {
-+                if custody.is_some() {
-+                    OAuthError::CustodyTokenExchangeFailed
-+                } else {
-+                    OAuthAuthorizationCodeError::RequestToken(error).into()
-+                }
-+            })?;
++        if let Some(custody) = &custody
++            && let Some(journal) = &custody.journal
++        {
++            let mut exchange = OAuthPendingExchange {
++                attempt_id: custody.attempt_id.clone(),
++                authorization_code: auth_code.code.clone(),
++                pkce_verifier: validation_data.pkce_verifier.secret().clone(),
++                redirect_uri: validation_data.redirect_uri.as_str().to_owned(),
++                client_id: client_id.as_str().to_owned(),
++                token_endpoint: metadata.token_endpoint.as_str().to_owned(),
++                device_id: validation_data.device_id.to_string(),
++                authorization_started_at_ms: validation_data.started_at_ms,
++                last_prepared_at_ms: 0,
++            };
++            validate_journal_token_endpoint(&metadata.token_endpoint)?;
++            exchange.arm(journal.as_ref()).await?;
++        }
 
 -        self.client.auth_ctx().set_session_tokens(SessionTokens {
-+        let tokens = SessionTokens {
-             access_token: response.access_token().secret().clone(),
-             refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
+-            access_token: response.access_token().secret().clone(),
+-            refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
 -        });
-+        };
++        // Use the endpoint from the consumed state's metadata and the same form
++        // builder as recovery. The browser callback cannot choose the endpoint.
++        let tokens = exchange_authorization_code(
++            custody_http_client.as_ref().unwrap_or(self.http_client()),
++            client_id,
++            metadata.token_endpoint.clone(),
++            oauth2::AuthorizationCode::new(auth_code.code),
++            validation_data.pkce_verifier,
++            validation_data.redirect_uri,
++        )
++        .await
++        .map_err(|error| {
++            if custody.is_some() {
++                OAuthError::CustodyTokenExchangeFailed
++            } else {
++                OAuthAuthorizationCodeError::RequestToken(error).into()
++            }
++        })?;
++
 +        if let Some(custody) = custody {
-+            (custody.stage)(custody.attempt_id, tokens.clone())
++            (custody.stage)(custody.attempt_id.clone(), tokens.clone())
 +                .await
 +                .map_err(|_| OAuthError::CustodyFailed)?;
++            if let Some(journal) = custody.journal {
++                recovery::clear_journal(journal.as_ref(), custody.attempt_id).await?;
++            }
 +        }
 +        self.client.auth_ctx().set_session_tokens(tokens);
 
          Ok(validation_data.device_id)
      }
+@@ -1810,6 +1948,9 @@ pub struct UserSession {
+ /// Authorization Code flow.
+ #[derive(Debug)]
+ struct AuthorizationValidationData {
++    /// Local start of authorization, before MAS can create a grant.
++    started_at_ms: u64,
++
+     /// The metadata of the server,
+     server_metadata: AuthorizationServerMetadata,
+
+diff --git a/crates/matrix-sdk/src/authentication/oauth/recovery.rs b/crates/matrix-sdk/src/authentication/oauth/recovery.rs
+new file mode 100644
+index 0000000..ed871b7
+--- /dev/null
++++ b/crates/matrix-sdk/src/authentication/oauth/recovery.rs
+@@ -0,0 +1,246 @@
++// Copyright 2026 Atum Platform
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++use std::borrow::Cow;
++
++use matrix_sdk_base::BoxFuture;
++use oauth2::{
++    AuthorizationCode, PkceCodeVerifier, RedirectUrl, RefreshToken, TokenResponse, TokenUrl,
++    basic::{BasicClient, BasicErrorResponseType},
++};
++use ruma::MilliSecondsSinceUnixEpoch;
++use url::Url;
++
++use super::{
++    AuthData, ClientId, OAuth, OAuthAuthData, OAuthError, SessionTokens,
++    error::{OAuthRequestError, RequestTokenError},
++    http_client::OAuthHttpClient,
++};
++use crate::Result;
++
++// MAS measures the 20 s grace from its database exchange timestamp, after
++// synchronous homeserver work. Allow for the 30 s client request timeout, up
++// to two 60 s calls on the legacy homeserver path, and local overhead.
++// This is an allowance, not a server-side deadline.
++pub(super) const RECOVERY_DELAY_MS: u64 = 180_000;
++const MAX_JOURNAL_WRITE_MS: u64 = 5_000;
++const MAX_GRANT_AGE_MS: u64 = 6 * 24 * 60 * 60 * 1000;
++
++pub(super) type WriteExchangeJournal = dyn Fn(String, Option<OAuthPendingExchange>) -> BoxFuture<'static, Result<(), OAuthError>>
++    + Send
++    + Sync;
++
++/// Credential-bearing journal entry for one authorization code exchange.
++/// Store it in private durable storage. Do not log it.
++#[derive(Clone)]
++#[allow(missing_debug_implementations)]
++pub struct OAuthPendingExchange {
++    /// The app's attempt identifier.
++    pub attempt_id: String,
++    /// The authorization code returned by the browser.
++    pub authorization_code: String,
++    /// The exact PKCE verifier used for this code.
++    pub pkce_verifier: String,
++    /// The redirect URI sent in the form.
++    pub redirect_uri: String,
++    /// The registered public OAuth client ID.
++    pub client_id: String,
++    /// The token endpoint pinned when the state was consumed.
++    pub token_endpoint: String,
++    /// The Matrix device requested for this authorization.
++    pub device_id: String,
++    /// Local Unix time in milliseconds before the browser authorization.
++    pub authorization_started_at_ms: u64,
++    /// Local Unix time in milliseconds just before arming the latest POST.
++    pub last_prepared_at_ms: u64,
++}
++
++/// Outcome of a single recovery invocation.
++#[derive(Debug, PartialEq, Eq)]
++pub enum OAuthExchangeRecovery {
++    /// The recovery delay has not elapsed. Load the journal again before retrying.
++    Deferred {
++        /// Absolute retry timestamp in Unix milliseconds.
++        retry_after_ms: u64,
++    },
++    /// MAS rejected the replay with HTTP 400 `invalid_grant`. The journal was cleared.
++    FreshSignInRequired,
++    /// The replay issued tokens and login completed after durable custody.
++    SignedIn,
++    /// The timing is inconsistent or too old to rely on retention. The journal remains.
++    Unresolved,
++}
++
++impl OAuthPendingExchange {
++    pub(super) async fn arm(&mut self, write: &WriteExchangeJournal) -> Result<(), OAuthError> {
++        let prepared_at = now_ms();
++        self.last_prepared_at_ms = prepared_at;
++        write(self.attempt_id.clone(), Some(self.clone()))
++            .await
++            .map_err(|_| OAuthError::CustodyFailed)?;
++        if !matches!(now_ms().checked_sub(prepared_at), Some(elapsed) if elapsed <= MAX_JOURNAL_WRITE_MS)
++        {
++            return Err(OAuthError::CustodyFailed);
++        }
++        Ok(())
++    }
++}
++
++pub(super) fn now_ms() -> u64 {
++    MilliSecondsSinceUnixEpoch::now().get().into()
++}
++
++pub(super) async fn clear_journal(
++    write: &WriteExchangeJournal,
++    attempt_id: String,
++) -> Result<(), OAuthError> {
++    write(attempt_id, None).await.map_err(|_| OAuthError::CustodyFailed)
++}
++
++impl OAuth {
++    pub(super) fn require_fresh_recovery_client(&self) -> Result<(), OAuthError> {
++        if self.client.session_tokens().is_some() || self.client.session_meta().is_some() {
++            return Err(OAuthError::SessionMismatch);
++        }
++        Ok(())
++    }
++
++    /// Retry a single journaled code exchange via a pinned MAS token endpoint.
++    ///
++    /// Use a fresh Matrix client. The application must serialize exchange and
++    /// recovery. Reload the journal under that fence and resolve any matching
++    /// staged custody before calling. Pin the token endpoint, public client ID,
++    /// and redirect URI independently from the journal. After an error, retain
++    /// the current record and use its updated retry deadline.
++    pub async fn recover_lost_oauth_exchange(
++        &self,
++        mut exchange: OAuthPendingExchange,
++        token_endpoint: &str,
++        expected_client_id: &str,
++        expected_redirect_uri: &str,
++        stage: impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + 'static,
++        journal: impl Fn(
++            String,
++            Option<OAuthPendingExchange>,
++        ) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + Sync
++        + 'static,
++    ) -> Result<OAuthExchangeRecovery> {
++        self.require_fresh_recovery_client()?;
++        if exchange.token_endpoint != token_endpoint
++            || exchange.client_id != expected_client_id
++            || exchange.redirect_uri != expected_redirect_uri
++        {
++            return Err(OAuthError::EndpointMismatch.into());
++        }
++        let auth_data = &self.client.auth_ctx().auth_data;
++        if let Some(data) = auth_data.get()
++            && !matches!(data, AuthData::OAuth(data) if data.client_id.as_str() == expected_client_id)
++        {
++            return Err(OAuthError::SessionMismatch.into());
++        }
++
++        let now = now_ms();
++        if exchange.authorization_started_at_ms > exchange.last_prepared_at_ms
++            || now.saturating_sub(exchange.authorization_started_at_ms) >= MAX_GRANT_AGE_MS
++        {
++            return Ok(OAuthExchangeRecovery::Unresolved);
++        }
++        let ready_at = exchange.last_prepared_at_ms.saturating_add(RECOVERY_DELAY_MS);
++        if now <= ready_at {
++            return Ok(OAuthExchangeRecovery::Deferred {
++                retry_after_ms: ready_at.saturating_add(1),
++            });
++        }
++
++        let token_endpoint =
++            Url::parse(token_endpoint).map_err(|_| OAuthError::EndpointMismatch)?;
++        validate_journal_token_endpoint(&token_endpoint)?;
++        let redirect_uri = RedirectUrl::new(exchange.redirect_uri.clone())
++            .map_err(|_| OAuthError::EndpointMismatch)?;
++        let mut http_client = self.http_client().without_redirects()?;
++        http_client.require_token_status = true;
++        exchange.arm(&journal).await?;
++
++        let client_id = ClientId::new(exchange.client_id);
++        let tokens = match exchange_authorization_code(
++            &http_client,
++            client_id.clone(),
++            token_endpoint,
++            AuthorizationCode::new(exchange.authorization_code),
++            PkceCodeVerifier::new(exchange.pkce_verifier),
++            redirect_uri,
++        )
++        .await
++        {
++            Ok(tokens) => tokens,
++            Err(RequestTokenError::ServerResponse(error))
++                if *error.error() == BasicErrorResponseType::InvalidGrant =>
++            {
++                clear_journal(&journal, exchange.attempt_id).await?;
++                return Ok(OAuthExchangeRecovery::FreshSignInRequired);
++            }
++            Err(_) => return Err(OAuthError::CustodyTokenExchangeFailed.into()),
++        };
++
++        stage(exchange.attempt_id.clone(), tokens.clone())
++            .await
++            .map_err(|_| OAuthError::CustodyFailed)?;
++        clear_journal(&journal, exchange.attempt_id).await?;
++        auth_data
++            .get_or_init(|| async {
++                AuthData::OAuth(OAuthAuthData { client_id, authorization_data: Default::default() })
++            })
++            .await;
++        self.client.auth_ctx().set_session_tokens(tokens);
++        self.load_session(exchange.device_id.into()).await?;
++        Ok(OAuthExchangeRecovery::SignedIn)
++    }
++}
++
++pub(super) fn validate_journal_token_endpoint(token_endpoint: &Url) -> Result<(), OAuthError> {
++    if (token_endpoint.scheme() != "https" && !cfg!(test))
++        || !token_endpoint.username().is_empty()
++        || token_endpoint.password().is_some()
++        || token_endpoint.fragment().is_some()
++    {
++        return Err(OAuthError::EndpointMismatch);
++    }
++    Ok(())
++}
++
++pub(super) async fn exchange_authorization_code(
++    http_client: &OAuthHttpClient,
++    client_id: ClientId,
++    token_endpoint: Url,
++    code: AuthorizationCode,
++    pkce_verifier: PkceCodeVerifier,
++    redirect_uri: RedirectUrl,
++) -> Result<SessionTokens, OAuthRequestError<BasicErrorResponseType>> {
++    let response = BasicClient::new(client_id)
++        .set_token_uri(TokenUrl::from_url(token_endpoint))
++        .exchange_code(code)
++        .set_pkce_verifier(pkce_verifier)
++        .set_redirect_uri(Cow::Owned(redirect_uri))
++        .request_async(http_client)
++        .await?;
++
++    Ok(SessionTokens {
++        access_token: response.access_token().secret().clone(),
++        refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
++    })
++}
 diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-index b430ae091d06a7c9bed0fdebcae4c9587298590a..6128a0631f0c314228c4e7de564c2de34be4c87d 100644
+index b430ae0..573398d 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-@@ -11,10 +11,14 @@ use ruma::{
+@@ -1,20 +1,32 @@
+-use std::time::Duration;
++use std::{
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, AtomicU64, Ordering},
++    },
++    time::Duration,
++};
+
+ use anyhow::Context as _;
+ use assert_matches::assert_matches;
+-use matrix_sdk_base::{sleep::sleep, store::RoomLoadSettings, ttl::TtlValue};
++use matrix_sdk_base::{BoxFuture, sleep::sleep, store::RoomLoadSettings, ttl::TtlValue};
+ use matrix_sdk_test::async_test;
+ use oauth2::{ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope};
+ use ruma::{
+     DeviceId, ServerName, api::client::discovery::get_authorization_server_metadata::v1::Prompt,
+     device_id, owned_device_id, user_id,
  };
- use tokio::sync::broadcast::error::TryRecvError;
+-use tokio::sync::broadcast::error::TryRecvError;
++use tokio::sync::{Notify, broadcast::error::TryRecvError};
  use url::Url;
 +use wiremock::{
 +    Mock, MockServer, ResponseTemplate,
@@ -473,11 +1076,37 @@ index b430ae091d06a7c9bed0fdebcae4c9587298590a..6128a0631f0c314228c4e7de564c2de3
  use super::{
      AuthorizationCode, AuthorizationError, AuthorizationResponse, OAuth, OAuthAuthorizationData,
 -    OAuthError, RedirectUriQueryParseError,
-+    OAuthError, OAuthValidatedEndpoints, RedirectUriQueryParseError,
++    OAuthError, OAuthExchangeRecovery, OAuthPendingExchange, OAuthValidatedEndpoints,
++    RedirectUriQueryParseError, SessionTokens,
++    recovery::{RECOVERY_DELAY_MS, now_ms},
  };
  use crate::{
      Client, Error, SessionChange,
-@@ -551,6 +555,138 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -408,6 +420,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+     let redirect_uri = REDIRECT_URI_STRING;
+     let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+     let auth_validation_data = AuthorizationValidationData {
++        started_at_ms: now_ms(),
+         server_metadata: server_metadata.clone(),
+         device_id: owned_device_id!("D3V1C31D"),
+         redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
+@@ -463,6 +476,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+     let redirect_uri = REDIRECT_URI_STRING;
+     let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+     let auth_validation_data = AuthorizationValidationData {
++        started_at_ms: now_ms(),
+         server_metadata: server_metadata.clone(),
+         device_id: owned_device_id!("D3V1C31D"),
+         redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
+@@ -507,6 +521,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+     let redirect_uri = REDIRECT_URI_STRING;
+     let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+     let auth_validation_data = AuthorizationValidationData {
++        started_at_ms: now_ms(),
+         server_metadata,
+         device_id: wrong_device_id.to_owned(),
+         redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
+@@ -551,6 +566,481 @@ async fn test_finish_login() -> anyhow::Result<()> {
      Ok(())
  }
 
@@ -572,6 +1201,348 @@ index b430ae091d06a7c9bed0fdebcae4c9587298590a..6128a0631f0c314228c4e7de564c2de3
 +    Ok(())
 +}
 +
++#[async_test]
++async fn test_journaled_oauth_lost_response_replay_ends_session() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let journal = TestExchangeJournal::default();
++    let active = Arc::new(AtomicBool::new(false));
++    let exchanged_at = Arc::new(AtomicU64::new(0));
++    let mas_time = Arc::new(AtomicU64::new(now_ms()));
++    let active_at_issue = active.clone();
++    let exchange_at_issue = exchanged_at.clone();
++    let mas_time_at_issue = mas_time.clone();
++    let journal_at_mas = journal.clone();
++    Mock::given(method("POST"))
++        .and(path("/oauth2/token"))
++        .respond_with_err(move |_: &wiremock::Request| {
++            assert!(journal_at_mas.pending().is_some());
++            active_at_issue.store(true, Ordering::SeqCst);
++            exchange_at_issue.store(mas_time_at_issue.load(Ordering::SeqCst), Ordering::SeqCst);
++            // MAS issued the tokens before the response was interrupted.
++            std::io::Error::from(std::io::ErrorKind::ConnectionReset)
++        })
++        .up_to_n_times(1)
++        .expect(1)
++        .mount(&server)
++        .await;
++    let active_at_replay = active.clone();
++    let mas_time_at_replay = mas_time.clone();
++    let exchange_at_replay = exchanged_at.clone();
++    Mock::given(method("POST"))
++        .and(path("/oauth2/token"))
++        .respond_with(move |_: &wiremock::Request| {
++            let elapsed = mas_time_at_replay.load(Ordering::SeqCst)
++                - exchange_at_replay.load(Ordering::SeqCst);
++            if elapsed > 20_000 {
++                active_at_replay.store(false, Ordering::SeqCst);
++            }
++            ResponseTemplate::new(400)
++                .set_body_json(serde_json::json!({ "error": "invalid_grant" }))
++        })
++        .expect(1)
++        .mount(&server)
++        .await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let (callback, endpoints) = custody_attempt(&oauth, &server).await?;
++    let result = oauth
++        .finish_login_with_journal(
++            callback,
++            endpoints,
++            "attempt".into(),
++            unexpected_custody,
++            journal.writer(),
++        )
++        .await;
++    assert_token_exchange_failed(result);
++    assert!(active.load(Ordering::SeqCst));
++    assert_no_authenticated_requests(&client, &server, 1).await;
++
++    // The app has been restarted and there is no in-memory authorization state.
++    let restarted = server.client_builder().unlogged().build().await;
++    mas_time.store(exchanged_at.load(Ordering::SeqCst) + 20_001, Ordering::SeqCst);
++    let exchange = journal.make_eligible();
++    let outcome =
++        recover_test_exchange(&restarted.oauth(), exchange, &journal, unexpected_custody).await?;
++
++    assert_eq!(outcome, OAuthExchangeRecovery::FreshSignInRequired);
++    assert!(!active.load(Ordering::SeqCst));
++    assert!(journal.pending().is_none());
++    assert_no_authenticated_requests(&restarted, &server, 2).await;
++    let requests = server.received_requests().await.unwrap();
++    assert!(requests[0].body == requests[1].body, "recovery must repeat the exact form");
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_first_post_never_arrived() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    server.oauth().mock_token().ok_with_tokens("AT", "RT").expect(1).mount().await;
++    server.mock_who_am_i().expect_access_token("AT").ok().mock_once().mount().await;
++    let journal = TestExchangeJournal::default();
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let (callback, endpoints) = custody_attempt(&oauth, &server).await?;
++
++    // Cancel after the pre-POST record is durable and before it returns.
++    let written = Arc::new(Notify::new());
++    let written_by_callback = written.clone();
++    let journal_in_callback = journal.clone();
++    let first_login = oauth.finish_login_with_journal(
++        callback,
++        endpoints,
++        "attempt".into(),
++        unexpected_custody,
++        move |_, exchange| {
++            let written = written_by_callback.clone();
++            *journal_in_callback.0.lock().unwrap() = exchange;
++            Box::pin(async move {
++                written.notify_one();
++                std::future::pending().await
++            })
++        },
++    );
++    tokio::select! {
++        result = first_login => panic!("the first login should be interrupted: {result:?}"),
++        () = written.notified() => {}
++    }
++    assert_no_authenticated_requests(&client, &server, 0).await;
++
++    let restarted = server.client_builder().unlogged().build().await;
++    let journal_at_stage = journal.clone();
++    let client_at_stage = restarted.clone();
++    let outcome = recover_test_exchange(
++        &restarted.oauth(),
++        journal.make_eligible(),
++        &journal,
++        move |attempt_id, tokens| {
++            Box::pin(async move {
++                assert_eq!(attempt_id, "attempt");
++                assert_eq!(tokens.access_token, "AT");
++                assert_eq!(tokens.refresh_token.as_deref(), Some("RT"));
++                assert!(journal_at_stage.pending().is_some());
++                assert!(client_at_stage.session_tokens().is_none());
++                Ok(())
++            })
++        },
++    )
++    .await?;
++
++    assert_eq!(outcome, OAuthExchangeRecovery::SignedIn);
++    assert!(journal.pending().is_none());
++    assert_eq!(restarted.session_meta().unwrap().device_id, device_id!("D3V1C31D"));
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_replay_inside_grace_is_deferred() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().unlogged().build().await;
++    let journal = TestExchangeJournal::new(server.oauth().server_metadata().token_endpoint);
++    let exchange = journal.pending().unwrap();
++    let prepared_at = exchange.last_prepared_at_ms;
++    let outcome =
++        recover_test_exchange(&client.oauth(), exchange, &journal, unexpected_custody).await?;
++
++    assert_matches!(outcome, OAuthExchangeRecovery::Deferred { retry_after_ms } => {
++        assert!(retry_after_ms > prepared_at + 20_000);
++    });
++    assert_eq!(journal.pending().unwrap().last_prepared_at_ms, prepared_at);
++    assert_no_authenticated_requests(&client, &server, 0).await;
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_aged_grant_keeps_record() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().unlogged().build().await;
++    let journal = TestExchangeJournal::new(server.oauth().server_metadata().token_endpoint);
++    let mut exchange = journal.make_eligible();
++    exchange.authorization_started_at_ms -= 7 * 24 * 60 * 60 * 1000;
++    *journal.0.lock().unwrap() = Some(exchange.clone());
++
++    let outcome =
++        recover_test_exchange(&client.oauth(), exchange, &journal, unexpected_custody).await?;
++
++    assert_eq!(outcome, OAuthExchangeRecovery::Unresolved);
++    assert!(journal.pending().is_some());
++    assert_no_authenticated_requests(&client, &server, 0).await;
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_network_failure_keeps_record() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    Mock::given(method("POST"))
++        .and(path("/oauth2/token"))
++        .respond_with_err(|_: &wiremock::Request| {
++            std::io::Error::from(std::io::ErrorKind::ConnectionReset)
++        })
++        .expect(1)
++        .mount(&server)
++        .await;
++    let client = server.client_builder().unlogged().build().await;
++    let journal = TestExchangeJournal::new(server.oauth().server_metadata().token_endpoint);
++    let exchange = journal.make_eligible();
++    let prepared_at = exchange.last_prepared_at_ms;
++
++    let result =
++        recover_test_exchange(&client.oauth(), exchange, &journal, unexpected_custody).await;
++    assert_token_exchange_failed(result);
++    let retained = journal.pending().unwrap();
++    assert!(retained.last_prepared_at_ms > prepared_at);
++    assert_no_authenticated_requests(&client, &server, 1).await;
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_write_failure_sends_no_post() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let (callback, endpoints) = custody_attempt(&oauth, &server).await?;
++    let result = oauth
++        .finish_login_with_journal(
++            callback,
++            endpoints,
++            "attempt".into(),
++            unexpected_custody,
++            |attempt_id, exchange| {
++                Box::pin(async move {
++                    assert_eq!(attempt_id, "attempt");
++                    assert!(exchange.is_some());
++                    Err(OAuthError::CustodyFailed)
++                })
++            },
++        )
++        .await;
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CustodyFailed);
++    });
++    assert_no_authenticated_requests(&client, &server, 0).await;
++    Ok(())
++}
++
++#[async_test]
++async fn test_journaled_oauth_replay_requires_400_and_pinned_endpoint() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    Mock::given(method("POST"))
++        .and(path("/oauth2/token"))
++        .respond_with(
++            ResponseTemplate::new(500)
++                .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
++        )
++        .expect(1)
++        .mount(&server)
++        .await;
++    let client = server.client_builder().unlogged().build().await;
++    let oauth = client.oauth();
++    let token_endpoint = server.oauth().server_metadata().token_endpoint;
++    let journal = TestExchangeJournal::new(token_endpoint.clone());
++    let mut exchange = journal.make_eligible();
++    exchange.token_endpoint.push_str("/other");
++    let result = oauth
++        .recover_lost_oauth_exchange(
++            exchange,
++            token_endpoint.as_str(),
++            mock_client_id().as_str(),
++            REDIRECT_URI_STRING,
++            unexpected_custody,
++            journal.writer(),
++        )
++        .await;
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::EndpointMismatch);
++    });
++    assert_no_authenticated_requests(&client, &server, 0).await;
++
++    let result =
++        recover_test_exchange(&oauth, journal.pending().unwrap(), &journal, unexpected_custody)
++            .await;
++    assert_token_exchange_failed(result);
++    assert!(journal.pending().is_some());
++    assert_no_authenticated_requests(&client, &server, 1).await;
++    Ok(())
++}
++
++#[derive(Clone, Default)]
++struct TestExchangeJournal(Arc<Mutex<Option<OAuthPendingExchange>>>);
++
++impl TestExchangeJournal {
++    fn new(token_endpoint: Url) -> Self {
++        let journal = Self::default();
++        let now = now_ms();
++        *journal.0.lock().unwrap() = Some(OAuthPendingExchange {
++            attempt_id: "attempt".into(),
++            authorization_code: "42".into(),
++            pkce_verifier: "test-verifier".into(),
++            redirect_uri: REDIRECT_URI_STRING.into(),
++            client_id: mock_client_id().as_str().to_owned(),
++            token_endpoint: token_endpoint.to_string(),
++            device_id: "D3V1C31D".into(),
++            authorization_started_at_ms: now,
++            last_prepared_at_ms: now,
++        });
++        journal
++    }
++
++    fn pending(&self) -> Option<OAuthPendingExchange> {
++        self.0.lock().unwrap().clone()
++    }
++
++    fn make_eligible(&self) -> OAuthPendingExchange {
++        let mut pending = self.0.lock().unwrap();
++        let exchange = pending.as_mut().expect("first POST should leave a journal");
++        exchange.last_prepared_at_ms = now_ms() - RECOVERY_DELAY_MS - 1;
++        exchange.authorization_started_at_ms = exchange.last_prepared_at_ms - 1;
++        exchange.clone()
++    }
++
++    fn writer(
++        &self,
++    ) -> impl Fn(String, Option<OAuthPendingExchange>) -> BoxFuture<'static, Result<(), OAuthError>>
++    + use<> {
++        let journal = self.clone();
++        move |attempt_id, exchange| {
++            assert_eq!(attempt_id, "attempt");
++            *journal.0.lock().unwrap() = exchange;
++            Box::pin(std::future::ready(Ok(())))
++        }
++    }
++}
++
++async fn recover_test_exchange(
++    oauth: &OAuth,
++    exchange: OAuthPendingExchange,
++    journal: &TestExchangeJournal,
++    stage: impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>>
++    + Send
++    + 'static,
++) -> crate::Result<OAuthExchangeRecovery> {
++    // A production caller supplies these independently from app configuration.
++    let token_endpoint = journal.pending().unwrap().token_endpoint;
++    oauth
++        .recover_lost_oauth_exchange(
++            exchange,
++            &token_endpoint,
++            mock_client_id().as_str(),
++            REDIRECT_URI_STRING,
++            stage,
++            journal.writer(),
++        )
++        .await
++}
++
++fn unexpected_custody(_: String, _: SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>> {
++    panic!("custody should only be called for an issued token")
++}
++
++fn assert_token_exchange_failed<T: std::fmt::Debug>(result: crate::Result<T>) {
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CustodyTokenExchangeFailed);
++    });
++}
++
 +async fn custody_attempt(
 +    oauth: &OAuth,
 +    server: &MatrixMockServer,
@@ -587,6 +1558,7 @@ index b430ae091d06a7c9bed0fdebcae4c9587298590a..6128a0631f0c314228c4e7de564c2de3
 +    let prev = oauth.data().unwrap().authorization_data.lock().await.insert(
 +        CsrfToken::new("custody-state".into()),
 +        AuthorizationValidationData {
++            started_at_ms: now_ms(),
 +            server_metadata,
 +            device_id: owned_device_id!("D3V1C31D"),
 +            redirect_uri: RedirectUrl::new(REDIRECT_URI_STRING.into())?,

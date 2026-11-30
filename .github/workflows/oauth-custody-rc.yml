@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RC_TAG: 26.10.15-atum.3-rc1
+  RC_TAG: 26.10.15-atum.3-rc2
   RUST_VERSION: 1.96.0
   CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
@@ -102,14 +102,14 @@ jobs:
           cp "$bundle/Package.swift" Package.swift
           cp "$receipt" patches/atum-oauth-custody-build-receipt.json
           sed -i "s/RC_CHECKSUM_PENDING/$checksum/" README.md
-          printf '\n## Hosted verification\n\nMatrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
+          printf '\n## RC2 hosted verification\n\nMatrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
             "$run_url" "$checksum" >> docs/session-logs/2026-11-30-auth-a2-oauth-custody.md
           git diff --check
           git add Package.swift README.md Sources/MatrixRustSDK patches/atum-oauth-custody-build-receipt.json docs/session-logs/2026-11-30-auth-a2-oauth-custody.md
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "release: pair OAuth custody Swift bindings with RC1 binary"
+            commit -m "release: pair OAuth recovery Swift bindings with RC2 binary"
           git push origin "HEAD:$GITHUB_REF"
           gh release create "$RC_TAG" "$archive" "$receipt" \
             --target "$(git rev-parse HEAD)" --prerelease \
-            --title "AUTH-A2 OAuth custody RC1" \
-            --notes "Generated Swift and XCFramework from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."
+            --title "AUTH-A2 OAuth custody and recovery RC2" \
+            --notes "Adds a durable pre-POST journal and pinned MAS lost-exchange recovery. Generated Swift and XCFramework come from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."

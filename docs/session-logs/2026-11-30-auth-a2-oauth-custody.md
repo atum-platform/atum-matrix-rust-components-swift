@@ -36,79 +36,99 @@ publishes the generated Swift, SwiftPM checksum and XCFramework together.
 
 ## Recovery after a lost response
 
-**Recommendation.** Use an attempt binding at MAS for the pilot's terminal
-cleanup guarantee. Reuse Shell's MAS admin transport and exact session finish
-behavior to end the recorded OAuth session. Keep the pilot gate closed until
-the lost-response and process-crash cases prove this guarantee.
+The owner rejected the proposed MAS attempt binding and Shell recovery routes
+on 30 November, along with an admin session-list sweep. No MAS change is
+needed for RC2's native replay path. The SDK uses the existing MAS 1.24.0
+token endpoint. This compensation is specific to MAS. RFC 6749 §4.1.2
+requires single-use codes for ordinary clients and defines what an
+authorization server should do upon reuse.
+[RFC 6749 §4.1.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2).
 
-Shell's device sign-out already lists active OAuth and compatibility sessions
-for a proven subject and finishes exact matches for a device ID.
-OAuth session rows expose client and device scope. Compatibility sessions
-come from legacy Matrix login and do not identify an OAuth grant for the
-static iPhone client. The existing end-device route also requires the caller's
-current Matrix bearer, which may be missing during recovery. An account-wide
-subtraction of one phone's custody would include other valid installations
-and in-flight attempts. Reusing the exact fresh SDK device ID narrows the
-search, but a list can miss an exchange still committing, and the Matrix
-browser can authorize a different subject from the staged Atum account.
-MAS 1.24 commits the OAuth session and tokens before returning the response.
-An empty active-session list cannot distinguish no issuance from an
-uncommitted spend. [Shell session controls](https://github.com/atum-platform/atum-platform/blob/9dc2a853543243a3b8fb0ff6acf00b2acc0d3035/apps/shell/src/lib/matrix-device-session.ts),
-[MAS 1.24 token handler](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs),
-[MAS session finish](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/admin/v1/oauth2_sessions/finish.rs).
+- An exchanged grant rejects every reuse with HTTP 400 `invalid_grant`.
+  If the server has recorded the exchange more than 20 seconds ago, it first
+  finishes and commits the exact session attached to the grant. The same
+  response at or before 20 seconds leaves that session valid.
+  [MAS token handler, lines 448–472](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L448-L472),
+  [HTTP error mapping, lines 243–252](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L243-L252),
+  [upstream live-token test, lines 1150–1190](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L1150-L1190),
+  [refresh rejection, lines 639–662](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L639-L662).
+- An unused code has ten minutes from fulfillment. A valid unused grant can
+  return tokens. An expired unused grant returns HTTP 400 `invalid_grant`
+  before creating a session. The ten-minute check is specific to fulfilled,
+  unexchanged grants and does not cut off exchanged-grant cleanup.
+  [MAS token handler, lines 477–488](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L477-L488),
+  [session creation, lines 525–555](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L525-L555).
 
-### Proposed Shell endpoint contract
+RC2 waits strictly more than 180 seconds after arming each POST, with a
+five-second maximum allowed delay for its journal write. The extra time
+covers the SDK's 30-second request timeout and allows for two 60-second
+homeserver calls on MAS's legacy provisioning path and the grace period.
+This is an operational allowance. MAS stores `exchanged_at` after
+synchronous device provisioning and
+does not expose an end-to-end deadline or distinguish early reuse from late
+reuse in its response. A late database or request commit can therefore still
+leave an issued session active after HTTP 400. Validate the deployment's
+timing before treating this recovery signal as a pilot cleanup guarantee.
+[Provisioning and exchange, lines 582–612](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L582-L612),
+[exchange timestamp, lines 448–468](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/storage-pg/src/oauth2/authorization_grant.rs#L448-L468),
+[homeserver HTTP timeout, lines 107–115](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/http/src/reqwest.rs#L107-L115),
+[legacy device provisioning, lines 326–364](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/matrix-synapse/src/legacy.rs#L326-L364).
 
-- `POST /api/matrix/v1/auth/oauth-attempts` starts an idempotent attempt from a
-  verified iPhone **account** bearer. The body carries a client-generated
-  high-entropy `attemptId` and fresh SDK `deviceId`. Shell derives the subject
-  and issuer from introspection and fixes the Matrix client and validated
-  endpoints from server configuration. It returns an expiring provider-issued
-  attempt proof bound to the subject, issuer, client, fresh device, and attempt.
-  A retry with the same ID and facts returns the same binding. Changed facts
-  for an existing ID return conflict.
-- The phone durably records the attempt, subject, device and exact validated
-  endpoints before allowing the SDK to spend the code. In a later SDK change,
-  carry the attempt proof through authorization or exchange, keeping state,
-  verifier and code in the SDK. MAS must check proof, client, enrolled device
-  scope, actual authorized subject, and PKCE, then link the authorization grant
-  and issued OAuth session to the attempt in the same transaction as issuance.
-  The recovery action and the spend serialize on that attempt. A cancelled
-  attempt cannot issue a grant later.
-- `POST /api/matrix/v1/auth/oauth-attempts/{attemptId}/recover` requires a fresh
-  account bearer for the same subject and accepts an empty body. The phone
-  first resolves any ready-envelope write ambiguity and fences admission for
-  that generation. Shell and MAS use the stored binding. Neither accepts
-  caller-supplied session IDs, revocation URLs, or a list of devices to end.
-  Use an attempt-aware MAS finish and the existing admin session resource to
-  confirm the exact issued session is terminal and its token family unusable.
-- Return `200` with `{schemaVersion: 1, attemptId, status}` where the terminal
-  status is `cancelled_unissued` or `ended`. Replays return the same result.
-  Return `401` for invalid account credentials, `404` for an attempt outside
-  that account, and `409` for an attempt already confirmed in ready custody.
-  Return `503` for an unresolved spend or operator error. The phone keeps
-  its pending record until it receives terminal confirmation. A separate
-  same-subject completion operation records a ready binding and must be
-  serialized against recovery. A local fence spans Keychain readback and that
-  completion request. Never log attempt proofs, tokens, code or verifier.
-- Exercise an issued-but-dropped response, death before custody, a failed
-  write/readback, a delayed token commit racing recovery, a different Matrix
-  browser subject, and another phone using the same static client. Verify
-  access and refresh fail after recovery and the other installation survives.
+MAS prunes authorization grant rows after seven days from grant creation.
+A pruned code also returns HTTP 400 `invalid_grant`. The SDK returns
+`.unresolved` and retains the journal when six days have passed since it
+started the browser authorization, using the earlier app timestamp and a
+one-day margin. MAS 1.24.0 also rejects finishing an already finished
+session, so a replay after a lost cleanup response can return HTTP 500 even
+though cleanup succeeded. The SDK retains the record on HTTP 500 and other
+ambiguous errors. The plan relies on the phone's clock for the persisted
+deadline. When a forward clock change is known, wait the full delay again
+before invoking recovery.
+[Grant retention, lines 24–37](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/tasks/src/cleanup/oauth.rs#L24-L37),
+[missing-code mapping, lines 435–439](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L435-L439),
+[finish operation, lines 365–388](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/storage-pg/src/oauth2/session.rs#L365-L388),
+[finished-state transition, lines 42–57](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/data-model/src/oauth2/session.rs#L42-L57),
+[HTTP 500 mapping, lines 177–187](https://github.com/element-hq/matrix-authentication-service/blob/v1.24.0/crates/handlers/src/oauth2/token.rs#L177-L187).
 
-## Repin and verify
+## RC2 phone integration
 
-Repin the mobile project to the commit tagged `26.10.15-atum.3-rc1`
-after the release attaches the ZIP and receipt. Refresh the checked-in Xcode
-project and its `Package.resolved` from `ios/project.yml`. Implement the async
-custody callback with durable write/readback, reconcile the ready envelope,
-and verify recovery before enabling the pilot or removing the legacy path.
-This SDK branch has no changes to the phone pin or to Shell and MAS. Local
-checks cover patch application, Rust formatting, workflow lint and manifest
-parsing. The Mac's available swap was below the requested threshold, so
-compilation and Rust tests run in the hosted workflow.
+1. Finish the browser callback with
+   `Client.loginWithOauthCallbackWithJournal(callbackUrl:endpoints:attemptId:custody:journal:)`.
+   Implement `OAuthExchangeJournal.write(attemptId:exchange:)` as an async,
+   throwing private durable write and readback. A nil exchange means to
+   remove the record for that attempt and confirm the deletion. A failed
+   pre-POST write prevents any exchange. The record holds the exact code,
+   PKCE verifier, redirect URI, public client ID, pinned token endpoint,
+   requested device ID and timing fields. Keep the record out of logs.
+2. Serialize login and recovery for the attempt across app instances, and
+   load the latest record while holding that fence. Resolve any matching
+   staged custody first. Clear a leftover journal for confirmed staged
+   custody without replaying it. For an attempt with no matching staged
+   custody, use a fresh SDK client and call
+   `Client.recoverLostOauthExchange(exchange:tokenEndpoint:clientId:redirectUri:custody:journal:)`.
+   Get the endpoint, client ID and redirect URI from trusted app
+   configuration. Neither replay nor journal fields may select the endpoint.
+3. `.deferred(retryAfterMs:)` is an absolute Unix timestamp in milliseconds.
+   Recheck the latest journal and staged custody on wake. An eligible call
+   replaces the record's timing before sending one POST. A response containing
+   tokens goes through the existing `OAuthIssuedTokenCustody.stage`, then the
+   journal is cleared, then the SDK installs tokens and loads the Matrix
+   session. `.signedIn` confirms that completion. On a transport, issuer, or
+   storage error, reconcile durable custody and reload the journal before
+   retrying. The SDK clears the journal on HTTP 400 `invalid_grant` and
+   returns `.freshSignInRequired` for a fresh browser sign-in.
+4. Repin the phone only after RC2 publishes the matched generated Swift,
+   XCFramework and receipt. Keep the pilot gate until the phone wiring and
+   deployment timing are verified. The two RC1 login entry points remain
+   available.
 
-## Hosted verification
+## RC2 local verification
+
+Rust 1.96.0 passed all 23 OAuth unit tests and the FFI type check. The
+distribution patches reapplied to the pinned upstream tree. The workflow
+passed actionlint, and SwiftPM parsed the package manifest.
+
+## RC1 hosted verification
 
 The [AUTH-A2 Actions run](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/46392797295)
 passed all 16 Matrix OAuth unit tests at `808f4c28e6809d813125dee8c4d2687488c99706`.
