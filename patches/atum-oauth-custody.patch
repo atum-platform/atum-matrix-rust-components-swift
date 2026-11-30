@@ -1,0 +1,618 @@
+diff --git a/bindings/matrix-sdk-ffi/src/authentication.rs b/bindings/matrix-sdk-ffi/src/authentication.rs
+index 4b8d77efe2048dd92c2b598c8109d815a4db5039..ed120fe893cce0b7c37ad2575959622e5aa04db8 100644
+--- a/bindings/matrix-sdk-ffi/src/authentication.rs
++++ b/bindings/matrix-sdk-ffi/src/authentication.rs
+@@ -27,6 +27,7 @@ use matrix_sdk::{
+     },
+ };
+ use ruma::serde::Raw;
++use uniffi::UnexpectedUniFFICallbackError;
+ use url::Url;
+
+ use crate::client::{Client, OAuthPrompt, SlidingSyncVersion};
+@@ -151,7 +152,7 @@ pub struct OAuthConfiguration {
+
+ impl OAuthConfiguration {
+     pub(crate) fn redirect_uri(&self) -> Result<Url, OAuthError> {
+-        Url::parse(&self.redirect_uri).map_err(|_| OAuthError::CallbackUrlInvalid)
++        Url::parse(&self.redirect_uri).map_err(|_| OAuthError::callback_url_invalid())
+     }
+
+     pub(crate) fn client_metadata(&self) -> Result<Raw<ClientMetadata>, OAuthError> {
+@@ -178,7 +179,7 @@ impl OAuthConfiguration {
+             )
+         };
+
+-        Raw::new(&metadata).map_err(|_| OAuthError::MetadataInvalid)
++        Raw::new(&metadata).map_err(|_| OAuthError::metadata_invalid())
+     }
+
+     pub(crate) fn registration_data(&self) -> Result<ClientRegistrationData, OAuthError> {
+@@ -207,35 +208,77 @@ impl OAuthConfiguration {
+ }
+
+ #[derive(Debug, thiserror::Error, uniffi::Error)]
+-#[uniffi(flat_error)]
++// Callback results must be liftable back into Rust. Explicit message fields
++// retain the exact Swift cases and messages previously produced by flat_error.
+ pub enum OAuthError {
+-    #[error(
+-        "The homeserver doesn't provide an authentication issuer in its well-known configuration."
+-    )]
+-    NotSupported,
+-    #[error("Unable to use OAuth as the supplied client metadata is invalid.")]
+-    MetadataInvalid,
+-    #[error("The supplied callback URL used to complete OAuth is invalid.")]
+-    CallbackUrlInvalid,
+-    #[error("The OAuth login was cancelled by the user.")]
+-    Cancelled,
+-
+-    #[error("An error occurred: {message}")]
++    #[error("{message}")]
++    NotSupported { message: String },
++    #[error("{message}")]
++    MetadataInvalid { message: String },
++    #[error("{message}")]
++    CallbackUrlInvalid { message: String },
++    #[error("{message}")]
++    Cancelled { message: String },
++    #[error("{message}")]
+     Generic { message: String },
++
++    #[error("The validated OAuth endpoints do not match.")]
++    EndpointMismatch,
++    #[error("The OAuth token exchange failed.")]
++    CustodyTokenExchangeFailed,
++    #[error("Durable OAuth token custody failed.")]
++    CustodyFailed,
++}
++
++impl OAuthError {
++    pub(crate) fn callback_url_invalid() -> Self {
++        Self::CallbackUrlInvalid {
++            message: "The supplied callback URL used to complete OAuth is invalid.".into(),
++        }
++    }
++
++    fn metadata_invalid() -> Self {
++        Self::MetadataInvalid {
++            message: "Unable to use OAuth as the supplied client metadata is invalid.".into(),
++        }
++    }
++
++    fn generic(error: impl fmt::Display) -> Self {
++        Self::Generic { message: format!("An error occurred: {error}") }
++    }
++}
++
++impl From<UnexpectedUniFFICallbackError> for OAuthError {
++    fn from(_: UnexpectedUniFFICallbackError) -> Self {
++        Self::CustodyFailed
++    }
+ }
+
+ impl From<SdkOAuthError> for OAuthError {
+     fn from(e: SdkOAuthError) -> OAuthError {
+         match e {
+-            SdkOAuthError::Discovery(error) if error.is_not_supported() => OAuthError::NotSupported,
++            SdkOAuthError::Discovery(error) if error.is_not_supported() => {
++                OAuthError::NotSupported {
++                    message: concat!(
++                        "The homeserver doesn't provide an authentication issuer ",
++                        "in its well-known configuration."
++                    )
++                    .into(),
++                }
++            }
+             SdkOAuthError::AuthorizationCode(OAuthAuthorizationCodeError::RedirectUri(_))
+             | SdkOAuthError::AuthorizationCode(OAuthAuthorizationCodeError::InvalidState) => {
+-                OAuthError::CallbackUrlInvalid
++                OAuthError::callback_url_invalid()
+             }
+             SdkOAuthError::AuthorizationCode(OAuthAuthorizationCodeError::Cancelled) => {
+-                OAuthError::Cancelled
++                OAuthError::Cancelled {
++                    message: "The OAuth login was cancelled by the user.".into(),
++                }
+             }
+-            _ => OAuthError::Generic { message: e.to_string() },
++            SdkOAuthError::EndpointMismatch => OAuthError::EndpointMismatch,
++            SdkOAuthError::CustodyTokenExchangeFailed => OAuthError::CustodyTokenExchangeFailed,
++            SdkOAuthError::CustodyFailed => OAuthError::CustodyFailed,
++            _ => OAuthError::generic(e),
+         }
+     }
+ }
+@@ -244,7 +287,7 @@ impl From<Error> for OAuthError {
+     fn from(e: Error) -> OAuthError {
+         match e {
+             Error::OAuth(e) => (*e).into(),
+-            _ => OAuthError::Generic { message: e.to_string() },
++            _ => OAuthError::generic(e),
+         }
+     }
+ }
+@@ -271,6 +314,6 @@ trait StrExt {
+
+ impl StrExt for str {
+     fn localized_url(&self) -> Result<Localized<Url>, OAuthError> {
+-        Ok(Localized::new(Url::parse(self).map_err(|_| OAuthError::MetadataInvalid)?, []))
++        Ok(Localized::new(Url::parse(self).map_err(|_| OAuthError::metadata_invalid())?, []))
+     }
+ }
+diff --git a/bindings/matrix-sdk-ffi/src/client.rs b/bindings/matrix-sdk-ffi/src/client.rs
+index 84cf33977353b9d8720aa7b9f83d2c8ce7c80287..d2f71aed2ea59186e3074629ce3eacf004491988 100644
+--- a/bindings/matrix-sdk-ffi/src/client.rs
++++ b/bindings/matrix-sdk-ffi/src/client.rs
+@@ -31,6 +31,7 @@ use matrix_sdk::{
+     ToDeviceMessage as SdkToDeviceMessage,
+     authentication::oauth::{
+         ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError, OAuthSession,
++        OAuthValidatedEndpoints as SdkOAuthValidatedEndpoints,
+     },
+     deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
+     event_cache::SearchBackfillStrategy,
+@@ -359,6 +360,30 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
+     fn verify(&self, message: Vec<u8>, sig: RawX509Signature) -> bool;
+ }
+
++/// OAuth endpoint strings independently validated for this login attempt.
++#[derive(uniffi::Record)]
++pub struct OAuthValidatedEndpoints {
++    pub issuer: String,
++    pub authorization_endpoint: String,
++    pub token_endpoint: String,
++    pub revocation_endpoint: String,
++}
++
++/// Stores an issued pair for cleanup before it can be used by the SDK.
++#[matrix_sdk_ffi_macros::export(foreign)]
++#[cfg_attr(target_family = "wasm", async_trait::async_trait(?Send))]
++#[cfg_attr(not(target_family = "wasm"), async_trait::async_trait)]
++pub trait OAuthIssuedTokenCustody: Send + Sync {
++    /// Return success only after a durable write and readback of the exact pair.
++    /// Any error is returned to the login caller as `OAuthError::CustodyFailed`.
++    async fn stage(
++        &self,
++        attempt_id: String,
++        access_token: String,
++        refresh_token: Option<String>,
++    ) -> Result<(), OAuthError>;
++}
++
+ #[derive(Clone, Copy, uniffi::Record)]
+ pub struct TransmissionProgress {
+     pub current: u64,
+@@ -764,13 +789,52 @@ impl Client {
+
+     /// Completes the OAuth login process.
+     pub async fn login_with_oauth_callback(&self, callback_url: String) -> Result<(), OAuthError> {
+-        let url = Url::parse(&callback_url).or(Err(OAuthError::CallbackUrlInvalid))?;
++        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
+
+         self.inner.oauth().finish_login(url.into()).await?;
+
+         Ok(())
+     }
+
++    /// Completes a fresh OAuth login with validated endpoints and fallible custody.
++    ///
++    /// Record the attempt ID before calling this method so the caller can
++    /// recover from a lost token response even if the callback never runs.
++    pub async fn login_with_oauth_callback_with_custody(
++        &self,
++        callback_url: String,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        custody: Arc<dyn OAuthIssuedTokenCustody>,
++    ) -> Result<(), OAuthError> {
++        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
++        let endpoints = SdkOAuthValidatedEndpoints {
++            issuer: endpoints.issuer,
++            authorization_endpoint: endpoints.authorization_endpoint,
++            token_endpoint: endpoints.token_endpoint,
++            revocation_endpoint: endpoints.revocation_endpoint,
++        };
++
++        self.inner
++            .oauth()
++            .finish_login_with_custody(
++                url.into(),
++                endpoints,
++                attempt_id,
++                move |attempt_id, tokens| {
++                    Box::pin(async move {
++                        custody
++                            .stage(attempt_id, tokens.access_token, tokens.refresh_token)
++                            .await
++                            .map_err(|_| SdkOAuthError::CustodyFailed)
++                    })
++                },
++            )
++            .await?;
++
++        Ok(())
++    }
++
+     /// Create a handler for requesting an existing device to grant login to
+     /// this device by way of a QR code.
+     ///
+diff --git a/crates/matrix-sdk/src/authentication/oauth/error.rs b/crates/matrix-sdk/src/authentication/oauth/error.rs
+index 428a7ff279db2608d7201c0ee1c64f07ab2c7617..97b0b2721a48e9b604cba9f888e3042da0b76313 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/error.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/error.rs
+@@ -74,6 +74,18 @@ pub enum OAuthError {
+     #[error("authorization code grant failed: {0}")]
+     AuthorizationCode(#[from] OAuthAuthorizationCodeError),
+
++    /// Validated endpoints differ from the metadata saved for the callback state.
++    #[error("validated OAuth endpoints do not match")]
++    EndpointMismatch,
++
++    /// The redirect-denying token exchange could not be completed.
++    #[error("OAuth custody token exchange failed")]
++    CustodyTokenExchangeFailed,
++
++    /// The caller could not establish durable custody of the issued tokens.
++    #[error("OAuth token custody failed")]
++    CustodyFailed,
++
+     /// An error occurred interacting with the OAuth 2.0 authorization server
+     /// while refreshing the access token.
+     #[error("failed to refresh token: {0}")]
+diff --git a/crates/matrix-sdk/src/authentication/oauth/http_client.rs b/crates/matrix-sdk/src/authentication/oauth/http_client.rs
+index 02b60e8e23f6fcd288950ed3112fc4c1cce4cbac..3f767467db84c0a6544babcbcfd29b91687ed5d4 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/http_client.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/http_client.rs
+@@ -20,6 +20,8 @@ use oauth2::{
+ };
+ use oauth2_reqwest::ReqwestClient;
+
++use super::OAuthError;
++
+ /// An HTTP client for making OAuth 2.0 requests.
+ #[derive(Debug, Clone)]
+ pub(super) struct OAuthHttpClient {
+@@ -32,6 +34,31 @@ pub(super) struct OAuthHttpClient {
+     pub(super) insecure_rewrite_https_to_http: bool,
+ }
+
++impl OAuthHttpClient {
++    #[cfg(not(target_family = "wasm"))]
++    pub(super) fn without_redirects(&self) -> Result<Self, OAuthError> {
++        let client = reqwest::Client::builder()
++            .redirect(reqwest::redirect::Policy::none())
++            .retry(reqwest::retry::never())
++            .min_tls_version(reqwest::tls::Version::TLS_1_2)
++            .timeout(crate::http_client::DEFAULT_REQUEST_TIMEOUT)
++            .build()
++            .map_err(|_| OAuthError::CustodyTokenExchangeFailed)?;
++
++        Ok(Self {
++            inner: ReqwestClient::from(client),
++            #[cfg(test)]
++            insecure_rewrite_https_to_http: self.insecure_rewrite_https_to_http,
++        })
++    }
++
++    #[cfg(target_family = "wasm")]
++    pub(super) fn without_redirects(&self) -> Result<Self, OAuthError> {
++        // The browser reqwest client cannot be configured to deny redirects.
++        Err(OAuthError::CustodyTokenExchangeFailed)
++    }
++}
++
+ impl<'c> AsyncHttpClient<'c> for OAuthHttpClient {
+     type Error = HttpClientError<reqwest::Error>;
+
+diff --git a/crates/matrix-sdk/src/authentication/oauth/mod.rs b/crates/matrix-sdk/src/authentication/oauth/mod.rs
+index 163b6d5e4c7c449d8fd4143ce2411660606a3087..b931696c6590b37a22dbc2d7e1bb555326f5f229 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/mod.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/mod.rs
+@@ -174,7 +174,7 @@ use error::{
+ };
+ #[cfg(feature = "e2e-encryption")]
+ use matrix_sdk_base::crypto::types::qr_login::QrCodeData;
+-use matrix_sdk_base::{SessionMeta, store::RoomLoadSettings, ttl::TtlValue};
++use matrix_sdk_base::{BoxFuture, SessionMeta, store::RoomLoadSettings, ttl::TtlValue};
+ #[cfg(feature = "e2e-encryption")]
+ use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
+ use oauth2::{
+@@ -282,6 +282,29 @@ pub struct OAuth {
+     http_client: OAuthHttpClient,
+ }
+
++/// Endpoints independently validated by the caller for this authorization.
++/// Each string must match the SDK's saved metadata exactly.
++#[derive(Debug)]
++pub struct OAuthValidatedEndpoints {
++    /// The authorization server's issuer.
++    pub issuer: String,
++    /// The endpoint used to authorize the request in the browser.
++    pub authorization_endpoint: String,
++    /// The endpoint allowed to receive the authorization code and PKCE verifier.
++    pub token_endpoint: String,
++    /// The endpoint allowed to receive tokens for revocation.
++    pub revocation_endpoint: String,
++}
++
++type StageIssuedTokens =
++    dyn FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>> + Send;
++
++struct IssuedTokenCustody {
++    endpoints: OAuthValidatedEndpoints,
++    attempt_id: String,
++    stage: Box<StageIssuedTokens>,
++}
++
+ impl OAuth {
+     pub(crate) fn new(client: Client) -> Self {
+         let http_client = OAuthHttpClient {
+@@ -974,6 +997,35 @@ impl OAuth {
+     /// Returns an error if the authorization failed, if a request fails, or if
+     /// the client was already logged in with a different session.
+     pub async fn finish_login(&self, url_or_query: UrlOrQuery) -> Result<()> {
++        self.finish_login_inner(url_or_query, None).await
++    }
++
++    /// Complete a fresh authorization after durable custody of the issued tokens.
++    ///
++    /// The SDK consumes the callback state, checks the saved endpoints, and
++    /// exchanges the code without following redirects. The caller must already
++    /// have recorded the attempt ID for recovery if the token response is lost.
++    /// `stage` must return success only after the exact tokens are durably
++    /// written and read back. Until it succeeds the SDK does not install the
++    /// tokens, call `whoami`, or initialize encryption.
++    pub async fn finish_login_with_custody(
++        &self,
++        url_or_query: UrlOrQuery,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        stage: impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + 'static,
++    ) -> Result<()> {
++        let custody = IssuedTokenCustody { endpoints, attempt_id, stage: Box::new(stage) };
++        self.finish_login_inner(url_or_query, Some(custody)).await
++    }
++
++    async fn finish_login_inner(
++        &self,
++        url_or_query: UrlOrQuery,
++        custody: Option<IssuedTokenCustody>,
++    ) -> Result<()> {
+         let response = AuthorizationResponse::parse_url_or_query(&url_or_query)
+             .map_err(|error| OAuthError::from(OAuthAuthorizationCodeError::from(error)))?;
+
+@@ -985,7 +1037,7 @@ impl OAuth {
+             }
+         };
+
+-        let device_id = self.finish_authorization(auth_code).await?;
++        let device_id = self.finish_authorization(auth_code, custody).await?;
+         self.load_session(device_id).await
+     }
+
+@@ -1068,6 +1120,7 @@ impl OAuth {
+     async fn finish_authorization(
+         &self,
+         auth_code: AuthorizationCode,
++        custody: Option<IssuedTokenCustody>,
+     ) -> Result<OwnedDeviceId, OAuthError> {
+         let data = self.data().ok_or(OAuthError::NotAuthenticated)?;
+         let client_id = data.client_id.clone();
+@@ -1079,21 +1132,50 @@ impl OAuth {
+             .remove(&auth_code.state)
+             .ok_or(OAuthAuthorizationCodeError::InvalidState)?;
+
+-        let token_uri = TokenUrl::from_url(validation_data.server_metadata.token_endpoint.clone());
++        let metadata = &validation_data.server_metadata;
++        let custody_http_client = if let Some(custody) = &custody {
++            let endpoints = &custody.endpoints;
++            if endpoints.issuer != metadata.issuer.as_str()
++                || endpoints.authorization_endpoint != metadata.authorization_endpoint.as_str()
++                || endpoints.token_endpoint != metadata.token_endpoint.as_str()
++                || endpoints.revocation_endpoint != metadata.revocation_endpoint.as_str()
++            {
++                return Err(OAuthError::EndpointMismatch);
++            }
++            Some(self.http_client().without_redirects()?)
++        } else {
++            None
++        };
++
++        // For custody this is the exact URI checked above, from the consumed
++        // state's metadata. Do not rediscover endpoints during exchange.
++        let token_uri = TokenUrl::from_url(metadata.token_endpoint.clone());
+
+         let response = OAuthClient::new(client_id)
+             .set_token_uri(token_uri)
+             .exchange_code(oauth2::AuthorizationCode::new(auth_code.code))
+             .set_pkce_verifier(validation_data.pkce_verifier)
+             .set_redirect_uri(Cow::Owned(validation_data.redirect_uri))
+-            .request_async(self.http_client())
++            .request_async(custody_http_client.as_ref().unwrap_or(self.http_client()))
+             .await
+-            .map_err(OAuthAuthorizationCodeError::RequestToken)?;
++            .map_err(|error| {
++                if custody.is_some() {
++                    OAuthError::CustodyTokenExchangeFailed
++                } else {
++                    OAuthAuthorizationCodeError::RequestToken(error).into()
++                }
++            })?;
+
+-        self.client.auth_ctx().set_session_tokens(SessionTokens {
++        let tokens = SessionTokens {
+             access_token: response.access_token().secret().clone(),
+             refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
+-        });
++        };
++        if let Some(custody) = custody {
++            (custody.stage)(custody.attempt_id, tokens.clone())
++                .await
++                .map_err(|_| OAuthError::CustodyFailed)?;
++        }
++        self.client.auth_ctx().set_session_tokens(tokens);
+
+         Ok(validation_data.device_id)
+     }
+diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
+index b430ae091d06a7c9bed0fdebcae4c9587298590a..6128a0631f0c314228c4e7de564c2de34be4c87d 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
+@@ -11,10 +11,14 @@ use ruma::{
+ };
+ use tokio::sync::broadcast::error::TryRecvError;
+ use url::Url;
++use wiremock::{
++    Mock, MockServer, ResponseTemplate,
++    matchers::{method, path},
++};
+
+ use super::{
+     AuthorizationCode, AuthorizationError, AuthorizationResponse, OAuth, OAuthAuthorizationData,
+-    OAuthError, RedirectUriQueryParseError,
++    OAuthError, OAuthValidatedEndpoints, RedirectUriQueryParseError,
+ };
+ use crate::{
+     Client, Error, SessionChange,
+@@ -551,6 +555,138 @@ async fn test_finish_login() -> anyhow::Result<()> {
+     Ok(())
+ }
+
++#[async_test]
++async fn test_finish_login_with_custody_wrong_endpoint() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++
++    // Reject changes to any saved endpoint, even URL-equivalent strings.
++    for field in 0..4 {
++        let (callback, mut endpoints) = custody_attempt(&oauth, &server).await?;
++        let endpoint = match field {
++            0 => &mut endpoints.issuer,
++            1 => &mut endpoints.authorization_endpoint,
++            2 => &mut endpoints.token_endpoint,
++            _ => &mut endpoints.revocation_endpoint,
++        };
++        *endpoint = endpoint.replacen("http:", "HTTP:", 1);
++
++        let result = oauth
++            .finish_login_with_custody(callback, endpoints, "attempt".into(), |_, _| {
++                panic!("endpoint mismatch must not call custody");
++            })
++            .await;
++
++        assert_matches!(result, Err(Error::OAuth(error)) => {
++            assert_matches!(*error, OAuthError::EndpointMismatch);
++        });
++        assert!(oauth.data().unwrap().authorization_data.lock().await.is_empty());
++        assert_no_authenticated_requests(&client, &server, 0).await;
++    }
++    Ok(())
++}
++
++#[async_test]
++async fn test_finish_login_with_custody_redirect() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    let redirect_target = MockServer::start().await;
++    Mock::given(method("POST"))
++        .and(path("/oauth2/token"))
++        .respond_with(
++            ResponseTemplate::new(307)
++                .insert_header("location", format!("{}/redirected-token", redirect_target.uri())),
++        )
++        .expect(1)
++        .mount(&server)
++        .await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let (callback, endpoints) = custody_attempt(&oauth, &server).await?;
++
++    let result = oauth
++        .finish_login_with_custody(callback, endpoints, "attempt".into(), |_, _| {
++            panic!("redirect must not call custody");
++        })
++        .await;
++
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CustodyTokenExchangeFailed);
++    });
++    assert_no_authenticated_requests(&client, &server, 1).await;
++    assert!(redirect_target.received_requests().await.unwrap().is_empty());
++    Ok(())
++}
++
++#[async_test]
++async fn test_finish_login_with_custody_stage_failure() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    server.oauth().mock_token().ok_with_tokens("AT", "RT").expect(1).mount().await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let (callback, endpoints) = custody_attempt(&oauth, &server).await?;
++
++    let client_at_stage = client.clone();
++    let result = oauth
++        .finish_login_with_custody(callback, endpoints, "attempt".into(), move |id, tokens| {
++            Box::pin(async move {
++                assert_eq!(id, "attempt");
++                assert_eq!(tokens.access_token, "AT");
++                assert_eq!(tokens.refresh_token.as_deref(), Some("RT"));
++                assert!(client_at_stage.session_tokens().is_none());
++                Err(OAuthError::CustodyFailed)
++            })
++        })
++        .await;
++
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CustodyFailed);
++    });
++    assert_no_authenticated_requests(&client, &server, 1).await;
++    Ok(())
++}
++
++async fn custody_attempt(
++    oauth: &OAuth,
++    server: &MatrixMockServer,
++) -> anyhow::Result<(UrlOrQuery, OAuthValidatedEndpoints)> {
++    let server_metadata = server.oauth().server_metadata();
++    let endpoints = OAuthValidatedEndpoints {
++        issuer: server_metadata.issuer.to_string(),
++        authorization_endpoint: server_metadata.authorization_endpoint.to_string(),
++        token_endpoint: server_metadata.token_endpoint.to_string(),
++        revocation_endpoint: server_metadata.revocation_endpoint.to_string(),
++    };
++    let (_, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
++    let prev = oauth.data().unwrap().authorization_data.lock().await.insert(
++        CsrfToken::new("custody-state".into()),
++        AuthorizationValidationData {
++            server_metadata,
++            device_id: owned_device_id!("D3V1C31D"),
++            redirect_uri: RedirectUrl::new(REDIRECT_URI_STRING.into())?,
++            pkce_verifier,
++        },
++    );
++    assert!(prev.is_none());
++    Ok((UrlOrQuery::Query("code=42&state=custody-state".into()), endpoints))
++}
++
++async fn assert_no_authenticated_requests(
++    client: &Client,
++    server: &MatrixMockServer,
++    token_requests: usize,
++) {
++    let requests = server.received_requests().await.unwrap();
++    assert_eq!(requests.len(), token_requests);
++    for request in requests {
++        assert_eq!(request.method, http::Method::POST);
++        assert_eq!(request.url.path(), "/oauth2/token");
++        assert!(!request.headers.contains_key(http::header::AUTHORIZATION));
++    }
++    assert!(client.session_tokens().is_none());
++    assert!(client.session_meta().is_none());
++}
++
+ #[async_test]
+ async fn test_oauth_session() -> anyhow::Result<()> {
+     let client = MockClientBuilder::new(None).unlogged().build().await;

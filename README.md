@@ -17,6 +17,7 @@ use the upstream package.
 | --- | --- | --- | --- | --- |
 | `26.10.15-atum.1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `aa109efa75a20d8cbb6097d83342680dd969e7d9b78050ab567077b0f25c8c84` |
 | `26.10.15-atum.2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `0367555a1b7a1f0e775037ba1db2b9d93320255eb4919bcf781b32d3a9ada9c2` |
+| `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.
@@ -33,6 +34,13 @@ receipt: toolchain (Rust 1.96.0, Xcode 27.0 27A266a), the per-file SHA-256 of ev
 header, static library and generated Swift file, and the patched-source digests.
 [`patches/source.json`](patches/source.json) pins the upstream revisions and the
 before/after digest of each patched file.
+
+The AUTH-A2 candidate layers [`patches/atum-oauth-custody.patch`](patches/atum-oauth-custody.patch)
+on the existing phone patch. The [RC workflow](.github/workflows/oauth-custody-rc.yml)
+runs the OAuth unit tests, builds both iOS slices, links the generated Swift,
+and publishes the matched package revision and binary. The RC includes a
+separate build receipt. See the [session log](docs/session-logs/2026-11-30-auth-a2-oauth-custody.md)
+for the API and the lost-response recovery contract.
 
 ## License
 
