@@ -19,7 +19,7 @@ use the upstream package.
 | `26.10.15-atum.2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `0367555a1b7a1f0e775037ba1db2b9d93320255eb4919bcf781b32d3a9ada9c2` |
 | `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652` |
 | `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
-| `26.10.15-atum.3-rc3` (staged) | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
+| `26.10.15-atum.3-rc3` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.
@@ -63,3 +63,7 @@ installs can continue to use the paired RC2 binary and bindings.
 The focused Rust OAuth suite passed 26 tests. The pull request builds both
 Apple slices, generates Swift and checks the simulator link. The custody
 integration branch publishes a matched prerelease after its checks pass.
+
+## RC3 hosted verification
+
+Matrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/47089027899). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is 2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f.

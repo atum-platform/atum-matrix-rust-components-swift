@@ -1249,6 +1249,14 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func login(username: String, password: String, initialDeviceName: String?, deviceId: String?) async throws 
     
     /**
+     * Journal and exchange a combined grant, then verify the ID token before admission.
+     *
+     * The issued pair is staged for cleanup before verification. Recovery of
+     * a pending combined exchange only stages a pair for cleanup.
+     */
+    func loginWithCombinedOauthCallback(callbackUrl: String, endpoints: OAuthValidatedEndpoints, attemptId: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal, verifier: OAuthCombinedIdTokenVerifier) async throws 
+    
+    /**
      * Login using an email and password.
      */
     func loginWithEmail(email: String, password: String, initialDeviceName: String?, deviceId: String?) async throws 
@@ -1720,6 +1728,14 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func uploadAvatar(mimeType: String, data: Data) async throws 
     
     func uploadMedia(mimeType: String, data: Data, progressWatcher: ProgressWatcher?) async throws  -> String
+    
+    /**
+     * Requests the browser URL for an explicitly opted-in combined grant.
+     *
+     * Configure the static public registration for this grant. Complete the
+     * attempt with `login_with_combined_oauth_callback`.
+     */
+    func urlForCombinedOauth(oauthConfiguration: OAuthConfiguration, deviceId: String?) async throws  -> OAuthAuthorizationData
     
     /**
      * Requests the URL needed for opening a web view using OAuth. Once the web
@@ -2964,6 +2980,28 @@ open func login(username: String, password: String, initialDeviceName: String?, 
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Journal and exchange a combined grant, then verify the ID token before admission.
+     *
+     * The issued pair is staged for cleanup before verification. Recovery of
+     * a pending combined exchange only stages a pair for cleanup.
+     */
+open func loginWithCombinedOauthCallback(callbackUrl: String, endpoints: OAuthValidatedEndpoints, attemptId: String, custody: OAuthIssuedTokenCustody, journal: OAuthExchangeJournal, verifier: OAuthCombinedIdTokenVerifier)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_login_with_combined_oauth_callback(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(callbackUrl),FfiConverterTypeOAuthValidatedEndpoints_lower(endpoints),FfiConverterString.lower(attemptId),FfiConverterTypeOAuthIssuedTokenCustody_lower(custody),FfiConverterTypeOAuthExchangeJournal_lower(journal),FfiConverterTypeOAuthCombinedIdTokenVerifier_lower(verifier)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeOAuthError_lift
         )
 }
     
@@ -4242,6 +4280,28 @@ open func uploadMedia(mimeType: String, data: Data, progressWatcher: ProgressWat
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Requests the browser URL for an explicitly opted-in combined grant.
+     *
+     * Configure the static public registration for this grant. Complete the
+     * attempt with `login_with_combined_oauth_callback`.
+     */
+open func urlForCombinedOauth(oauthConfiguration: OAuthConfiguration, deviceId: String?)async throws  -> OAuthAuthorizationData  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_url_for_combined_oauth(
+                        self.uniffiCloneHandle(),FfiConverterTypeOAuthConfiguration_lower(oauthConfiguration),FfiConverterOptionString.lower(deviceId)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_u64,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_u64,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeOAuthAuthorizationData_lift,
+            errorHandler: FfiConverterTypeOAuthError_lift
         )
 }
     
@@ -9901,6 +9961,248 @@ public func FfiConverterTypeNotificationSettings_lift(_ handle: UInt64) throws -
 #endif
 public func FfiConverterTypeNotificationSettings_lower(_ value: NotificationSettings) -> UInt64 {
     return FfiConverterTypeNotificationSettings.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Verifies the ID token from a combined authorization before the SDK uses the grant.
+ */
+public protocol OAuthCombinedIdTokenVerifier: AnyObject, Sendable {
+    
+    /**
+     * Verify the ID token signature, issuer, audience, expiry, exact nonce,
+     * and any code and access token hash claims. Do not log or store these inputs.
+     */
+    func verify(idToken: String, expectedNonce: String, authorizationCode: String, accessToken: String) async throws 
+    
+}
+/**
+ * Verifies the ID token from a combined authorization before the SDK uses the grant.
+ */
+open class OAuthCombinedIdTokenVerifierImpl: OAuthCombinedIdTokenVerifier, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_oauthcombinedidtokenverifier(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_oauthcombinedidtokenverifier(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Verify the ID token signature, issuer, audience, expiry, exact nonce,
+     * and any code and access token hash claims. Do not log or store these inputs.
+     */
+open func verify(idToken: String, expectedNonce: String, authorizationCode: String, accessToken: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_oauthcombinedidtokenverifier_verify(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(idToken),FfiConverterString.lower(expectedNonce),FfiConverterString.lower(authorizationCode),FfiConverterString.lower(accessToken)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeOAuthError_lift
+        )
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceOAuthCombinedIdTokenVerifier {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceOAuthCombinedIdTokenVerifier = UniffiVTableCallbackInterfaceOAuthCombinedIdTokenVerifier(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeOAuthCombinedIdTokenVerifier.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface OAuthCombinedIdTokenVerifier: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeOAuthCombinedIdTokenVerifier.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface OAuthCombinedIdTokenVerifier: handle missing in uniffiClone")
+            }
+        },
+        verify: { (
+            uniffiHandle: UInt64,
+            idToken: RustBuffer,
+            expectedNonce: RustBuffer,
+            authorizationCode: RustBuffer,
+            accessToken: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteVoid,
+            uniffiCallbackData: UInt64,
+            uniffiOutDroppedCallback: UnsafeMutablePointer<UniffiForeignFutureDroppedCallbackStruct>
+        ) in
+            let makeCall = {
+                () async throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeOAuthCombinedIdTokenVerifier.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.verify(
+                     idToken: try FfiConverterString.lift(idToken),
+                     expectedNonce: try FfiConverterString.lift(expectedNonce),
+                     authorizationCode: try FfiConverterString.lift(authorizationCode),
+                     accessToken: try FfiConverterString.lift(accessToken)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: ()) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultVoid(
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultVoid(
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeOAuthError_lower,
+                droppedCallback: uniffiOutDroppedCallback
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceOAuthCombinedIdTokenVerifier> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceOAuthCombinedIdTokenVerifier>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitOAuthCombinedIdTokenVerifier() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_oauthcombinedidtokenverifier(UniffiCallbackInterfaceOAuthCombinedIdTokenVerifier.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthCombinedIdTokenVerifier: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<OAuthCombinedIdTokenVerifier>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = OAuthCombinedIdTokenVerifier
+
+    public static func lift(_ handle: UInt64) throws -> OAuthCombinedIdTokenVerifier {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return OAuthCombinedIdTokenVerifierImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: OAuthCombinedIdTokenVerifier) -> UInt64 {
+         if let rustImpl = value as? OAuthCombinedIdTokenVerifierImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthCombinedIdTokenVerifier {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: OAuthCombinedIdTokenVerifier, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthCombinedIdTokenVerifier_lift(_ handle: UInt64) throws -> OAuthCombinedIdTokenVerifier {
+    return try FfiConverterTypeOAuthCombinedIdTokenVerifier.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthCombinedIdTokenVerifier_lower(_ value: OAuthCombinedIdTokenVerifier) -> UInt64 {
+    return FfiConverterTypeOAuthCombinedIdTokenVerifier.lower(value)
 }
 
 
@@ -25748,10 +26050,17 @@ public struct OAuthPendingExchange: Equatable, Hashable {
     public var deviceId: String
     public var authorizationStartedAtMs: UInt64
     public var lastPreparedAtMs: UInt64
+    /**
+     * Persist this flag so replay of a combined grant can only stage it for cleanup.
+     */
+    public var cleanupOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(attemptId: String, authorizationCode: String, pkceVerifier: String, redirectUri: String, clientId: String, tokenEndpoint: String, deviceId: String, authorizationStartedAtMs: UInt64, lastPreparedAtMs: UInt64) {
+    public init(attemptId: String, authorizationCode: String, pkceVerifier: String, redirectUri: String, clientId: String, tokenEndpoint: String, deviceId: String, authorizationStartedAtMs: UInt64, lastPreparedAtMs: UInt64, 
+        /**
+         * Persist this flag so replay of a combined grant can only stage it for cleanup.
+         */cleanupOnly: Bool = false) {
         self.attemptId = attemptId
         self.authorizationCode = authorizationCode
         self.pkceVerifier = pkceVerifier
@@ -25761,6 +26070,7 @@ public struct OAuthPendingExchange: Equatable, Hashable {
         self.deviceId = deviceId
         self.authorizationStartedAtMs = authorizationStartedAtMs
         self.lastPreparedAtMs = lastPreparedAtMs
+        self.cleanupOnly = cleanupOnly
     }
 
     
@@ -25787,7 +26097,8 @@ public struct FfiConverterTypeOAuthPendingExchange: FfiConverterRustBuffer {
                 tokenEndpoint: FfiConverterString.read(from: &buf), 
                 deviceId: FfiConverterString.read(from: &buf), 
                 authorizationStartedAtMs: FfiConverterUInt64.read(from: &buf), 
-                lastPreparedAtMs: FfiConverterUInt64.read(from: &buf)
+                lastPreparedAtMs: FfiConverterUInt64.read(from: &buf), 
+                cleanupOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -25801,6 +26112,7 @@ public struct FfiConverterTypeOAuthPendingExchange: FfiConverterRustBuffer {
         FfiConverterString.write(value.deviceId, into: &buf)
         FfiConverterUInt64.write(value.authorizationStartedAtMs, into: &buf)
         FfiConverterUInt64.write(value.lastPreparedAtMs, into: &buf)
+        FfiConverterBool.write(value.cleanupOnly, into: &buf)
     }
 }
 
@@ -40194,6 +40506,8 @@ enum OAuthError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     )
     case EndpointMismatch
     case CustodyTokenExchangeFailed
+    case CombinedVerificationRequired
+    case IdTokenVerificationFailed
     case CustodyFailed
 
     
@@ -40241,7 +40555,9 @@ public struct FfiConverterTypeOAuthError: FfiConverterRustBuffer {
             )
         case 6: return .EndpointMismatch
         case 7: return .CustodyTokenExchangeFailed
-        case 8: return .CustodyFailed
+        case 8: return .CombinedVerificationRequired
+        case 9: return .IdTokenVerificationFailed
+        case 10: return .CustodyFailed
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -40287,8 +40603,16 @@ public struct FfiConverterTypeOAuthError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(7))
         
         
-        case .CustodyFailed:
+        case .CombinedVerificationRequired:
             writeInt(&buf, Int32(8))
+        
+        
+        case .IdTokenVerificationFailed:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .CustodyFailed:
+            writeInt(&buf, Int32(10))
         
         }
     }
@@ -40322,7 +40646,7 @@ public enum OAuthExchangeRecovery: Equatable, Hashable {
     case deferred(retryAfterMs: UInt64
     )
     /**
-     * MAS returned HTTP 400 invalid_grant and the pending record was cleared.
+     * A legacy replay returned HTTP 400 invalid_grant and cleared the pending record.
      */
     case freshSignInRequired
     /**
@@ -40333,6 +40657,10 @@ public enum OAuthExchangeRecovery: Equatable, Hashable {
      * Grant retention cannot be assumed. The pending record was retained.
      */
     case unresolved
+    /**
+     * The recovered pair was durably staged solely for cleanup.
+     */
+    case stagedForCleanup
 
 
 
@@ -40363,6 +40691,8 @@ public struct FfiConverterTypeOAuthExchangeRecovery: FfiConverterRustBuffer {
         
         case 4: return .unresolved
         
+        case 5: return .stagedForCleanup
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -40386,6 +40716,10 @@ public struct FfiConverterTypeOAuthExchangeRecovery: FfiConverterRustBuffer {
         
         case .unresolved:
             writeInt(&buf, Int32(4))
+        
+        
+        case .stagedForCleanup:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -60963,6 +61297,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_login() != 49150) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_login_with_combined_oauth_callback() != 46413) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_login_with_email() != 15305) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61161,6 +61498,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_upload_media() != 27840) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_url_for_combined_oauth() != 13534) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_url_for_oauth() != 57377) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61207,6 +61547,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_mediafilehandle_persist() != 65270) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_oauthcombinedidtokenverifier_verify() != 38209) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_oauthexchangejournal_write() != 48033) {
@@ -62704,6 +63047,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitOAuthCombinedIdTokenVerifier()
     uniffiCallbackInitOAuthExchangeJournal()
     uniffiCallbackInitOAuthIssuedTokenCustody()
     uniffiCallbackInitAccountDataListener()

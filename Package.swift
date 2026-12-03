@@ -1,8 +1,8 @@
 // swift-tools-version:5.9
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 import PackageDescription
-let checksum = "c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52"
-let version = "26.10.15-atum.3-rc2"
+let checksum = "2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f"
+let version = "26.10.15-atum.3-rc3"
 let url = "https://github.com/atum-platform/atum-matrix-rust-components-swift/releases/download/\(version)/MatrixSDKFFI.xcframework.zip"
 let package = Package(
     name: "MatrixRustSDK",
