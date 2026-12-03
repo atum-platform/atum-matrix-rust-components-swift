@@ -1,5 +1,5 @@
 diff --git a/bindings/matrix-sdk-ffi/src/authentication.rs b/bindings/matrix-sdk-ffi/src/authentication.rs
-index 4b8d77e..ed120fe 100644
+index 4b8d77e..2ec5e47 100644
 --- a/bindings/matrix-sdk-ffi/src/authentication.rs
 +++ b/bindings/matrix-sdk-ffi/src/authentication.rs
 @@ -27,6 +27,7 @@ use matrix_sdk::{
@@ -8,29 +8,29 @@ index 4b8d77e..ed120fe 100644
  use ruma::serde::Raw;
 +use uniffi::UnexpectedUniFFICallbackError;
  use url::Url;
-
+ 
  use crate::client::{Client, OAuthPrompt, SlidingSyncVersion};
 @@ -151,7 +152,7 @@ pub struct OAuthConfiguration {
-
+ 
  impl OAuthConfiguration {
      pub(crate) fn redirect_uri(&self) -> Result<Url, OAuthError> {
 -        Url::parse(&self.redirect_uri).map_err(|_| OAuthError::CallbackUrlInvalid)
 +        Url::parse(&self.redirect_uri).map_err(|_| OAuthError::callback_url_invalid())
      }
-
+ 
      pub(crate) fn client_metadata(&self) -> Result<Raw<ClientMetadata>, OAuthError> {
 @@ -178,7 +179,7 @@ impl OAuthConfiguration {
              )
          };
-
+ 
 -        Raw::new(&metadata).map_err(|_| OAuthError::MetadataInvalid)
 +        Raw::new(&metadata).map_err(|_| OAuthError::metadata_invalid())
      }
-
+ 
      pub(crate) fn registration_data(&self) -> Result<ClientRegistrationData, OAuthError> {
-@@ -207,35 +208,77 @@ impl OAuthConfiguration {
+@@ -207,35 +208,83 @@ impl OAuthConfiguration {
  }
-
+ 
  #[derive(Debug, thiserror::Error, uniffi::Error)]
 -#[uniffi(flat_error)]
 +// Callback results must be liftable back into Rust. Explicit message fields
@@ -63,6 +63,10 @@ index 4b8d77e..ed120fe 100644
 +    EndpointMismatch,
 +    #[error("The OAuth token exchange failed.")]
 +    CustodyTokenExchangeFailed,
++    #[error("Combined OAuth sign-in requires ID token verification.")]
++    CombinedVerificationRequired,
++    #[error("Combined OAuth ID token verification failed.")]
++    IdTokenVerificationFailed,
 +    #[error("Durable OAuth token custody failed.")]
 +    CustodyFailed,
 +}
@@ -90,7 +94,7 @@ index 4b8d77e..ed120fe 100644
 +        Self::CustodyFailed
 +    }
  }
-
+ 
  impl From<SdkOAuthError> for OAuthError {
      fn from(e: SdkOAuthError) -> OAuthError {
          match e {
@@ -119,11 +123,13 @@ index 4b8d77e..ed120fe 100644
 +            SdkOAuthError::EndpointMismatch => OAuthError::EndpointMismatch,
 +            SdkOAuthError::CustodyTokenExchangeFailed => OAuthError::CustodyTokenExchangeFailed,
 +            SdkOAuthError::CustodyFailed => OAuthError::CustodyFailed,
++            SdkOAuthError::CombinedVerificationRequired => OAuthError::CombinedVerificationRequired,
++            SdkOAuthError::IdTokenVerificationFailed => OAuthError::IdTokenVerificationFailed,
 +            _ => OAuthError::generic(e),
          }
      }
  }
-@@ -244,7 +287,7 @@ impl From<Error> for OAuthError {
+@@ -244,7 +293,7 @@ impl From<Error> for OAuthError {
      fn from(e: Error) -> OAuthError {
          match e {
              Error::OAuth(e) => (*e).into(),
@@ -132,8 +138,8 @@ index 4b8d77e..ed120fe 100644
          }
      }
  }
-@@ -271,6 +314,6 @@ trait StrExt {
-
+@@ -271,6 +320,6 @@ trait StrExt {
+ 
  impl StrExt for str {
      fn localized_url(&self) -> Result<Localized<Url>, OAuthError> {
 -        Ok(Localized::new(Url::parse(self).map_err(|_| OAuthError::MetadataInvalid)?, []))
@@ -141,7 +147,7 @@ index 4b8d77e..ed120fe 100644
      }
  }
 diff --git a/bindings/matrix-sdk-ffi/src/client.rs b/bindings/matrix-sdk-ffi/src/client.rs
-index 84cf339..e19e489 100644
+index 84cf339..ae6e9cd 100644
 --- a/bindings/matrix-sdk-ffi/src/client.rs
 +++ b/bindings/matrix-sdk-ffi/src/client.rs
 @@ -30,7 +30,10 @@ use matrix_sdk::{
@@ -166,10 +172,10 @@ index 84cf339..e19e489 100644
  };
  use matrix_sdk_ui::{
      notification_client::{
-@@ -359,6 +363,131 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
+@@ -359,6 +363,165 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
      fn verify(&self, message: Vec<u8>, sig: RawX509Signature) -> bool;
  }
-
+ 
 +/// OAuth endpoint strings independently validated for this login attempt.
 +#[derive(uniffi::Record)]
 +pub struct OAuthValidatedEndpoints {
@@ -177,6 +183,17 @@ index 84cf339..e19e489 100644
 +    pub authorization_endpoint: String,
 +    pub token_endpoint: String,
 +    pub revocation_endpoint: String,
++}
++
++impl From<OAuthValidatedEndpoints> for SdkOAuthValidatedEndpoints {
++    fn from(endpoints: OAuthValidatedEndpoints) -> Self {
++        Self {
++            issuer: endpoints.issuer,
++            authorization_endpoint: endpoints.authorization_endpoint,
++            token_endpoint: endpoints.token_endpoint,
++            revocation_endpoint: endpoints.revocation_endpoint,
++        }
++    }
 +}
 +
 +/// Stores an issued pair for cleanup before it can be used by the SDK.
@@ -194,6 +211,22 @@ index 84cf339..e19e489 100644
 +    ) -> Result<(), OAuthError>;
 +}
 +
++/// Verifies the ID token from a combined authorization before the SDK uses the grant.
++#[matrix_sdk_ffi_macros::export(foreign)]
++#[cfg_attr(target_family = "wasm", async_trait::async_trait(?Send))]
++#[cfg_attr(not(target_family = "wasm"), async_trait::async_trait)]
++pub trait OAuthCombinedIdTokenVerifier: Send + Sync {
++    /// Verify the ID token signature, issuer, audience, expiry, exact nonce,
++    /// and any code and access token hash claims. Do not log or store these inputs.
++    async fn verify(
++        &self,
++        id_token: String,
++        expected_nonce: String,
++        authorization_code: String,
++        access_token: String,
++    ) -> Result<(), OAuthError>;
++}
++
 +/// A pending OAuth exchange. Contains credentials and belongs in private durable storage.
 +#[derive(uniffi::Record)]
 +pub struct OAuthPendingExchange {
@@ -206,6 +239,9 @@ index 84cf339..e19e489 100644
 +    pub device_id: String,
 +    pub authorization_started_at_ms: u64,
 +    pub last_prepared_at_ms: u64,
++    /// Persist this flag so replay of a combined grant can only stage it for cleanup.
++    #[uniffi(default = false)]
++    pub cleanup_only: bool,
 +}
 +
 +impl From<SdkOAuthPendingExchange> for OAuthPendingExchange {
@@ -220,6 +256,7 @@ index 84cf339..e19e489 100644
 +            device_id: exchange.device_id,
 +            authorization_started_at_ms: exchange.authorization_started_at_ms,
 +            last_prepared_at_ms: exchange.last_prepared_at_ms,
++            cleanup_only: exchange.cleanup_only,
 +        }
 +    }
 +}
@@ -236,6 +273,7 @@ index 84cf339..e19e489 100644
 +            device_id: exchange.device_id,
 +            authorization_started_at_ms: exchange.authorization_started_at_ms,
 +            last_prepared_at_ms: exchange.last_prepared_at_ms,
++            cleanup_only: exchange.cleanup_only,
 +        }
 +    }
 +}
@@ -259,12 +297,14 @@ index 84cf339..e19e489 100644
 +pub enum OAuthExchangeRecovery {
 +    /// Retry timestamp in Unix milliseconds. Reload the current record before trying again.
 +    Deferred { retry_after_ms: u64 },
-+    /// MAS returned HTTP 400 invalid_grant and the pending record was cleared.
++    /// A legacy replay returned HTTP 400 invalid_grant and cleared the pending record.
 +    FreshSignInRequired,
 +    /// The replay issued tokens, custody succeeded, and login completed.
 +    SignedIn,
 +    /// Grant retention cannot be assumed. The pending record was retained.
 +    Unresolved,
++    /// The recovered pair was durably staged solely for cleanup.
++    StagedForCleanup,
 +}
 +
 +fn stage_issued_tokens(
@@ -298,18 +338,47 @@ index 84cf339..e19e489 100644
  #[derive(Clone, Copy, uniffi::Record)]
  pub struct TransmissionProgress {
      pub current: u64,
-@@ -764,13 +893,111 @@ impl Client {
-
+@@ -756,6 +919,28 @@ impl Client {
+         Ok(Arc::new(data))
+     }
+ 
++    /// Requests the browser URL for an explicitly opted-in combined grant.
++    ///
++    /// Configure the static public registration for this grant. Complete the
++    /// attempt with `login_with_combined_oauth_callback`.
++    pub async fn url_for_combined_oauth(
++        &self,
++        oauth_configuration: &OAuthConfiguration,
++        device_id: Option<String>,
++    ) -> Result<Arc<OAuthAuthorizationData>, OAuthError> {
++        let data = self
++            .inner
++            .oauth()
++            .login_combined(
++                oauth_configuration.redirect_uri()?,
++                device_id.map(OwnedDeviceId::from),
++                Some(oauth_configuration.registration_data()?),
++            )
++            .build()
++            .await?;
++        Ok(Arc::new(data))
++    }
++
+     /// Aborts an existing OAuth login operation that might have been cancelled,
+     /// failed etc.
+     pub async fn abort_oauth_auth(&self, authorization_data: Arc<OAuthAuthorizationData>) {
+@@ -764,13 +949,135 @@ impl Client {
+ 
      /// Completes the OAuth login process.
      pub async fn login_with_oauth_callback(&self, callback_url: String) -> Result<(), OAuthError> {
 -        let url = Url::parse(&callback_url).or(Err(OAuthError::CallbackUrlInvalid))?;
 +        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
-
+ 
          self.inner.oauth().finish_login(url.into()).await?;
-
+ 
          Ok(())
      }
-
+ 
 +    /// Completes a fresh OAuth login with validated endpoints and fallible custody.
 +    ///
 +    /// Record the attempt ID before calling this method so the caller can
@@ -322,18 +391,12 @@ index 84cf339..e19e489 100644
 +        custody: Arc<dyn OAuthIssuedTokenCustody>,
 +    ) -> Result<(), OAuthError> {
 +        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
-+        let endpoints = SdkOAuthValidatedEndpoints {
-+            issuer: endpoints.issuer,
-+            authorization_endpoint: endpoints.authorization_endpoint,
-+            token_endpoint: endpoints.token_endpoint,
-+            revocation_endpoint: endpoints.revocation_endpoint,
-+        };
 +
 +        self.inner
 +            .oauth()
 +            .finish_login_with_custody(
 +                url.into(),
-+                endpoints,
++                endpoints.into(),
 +                attempt_id,
 +                stage_issued_tokens(custody),
 +            )
@@ -352,20 +415,49 @@ index 84cf339..e19e489 100644
 +        journal: Arc<dyn OAuthExchangeJournal>,
 +    ) -> Result<(), OAuthError> {
 +        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
-+        let endpoints = SdkOAuthValidatedEndpoints {
-+            issuer: endpoints.issuer,
-+            authorization_endpoint: endpoints.authorization_endpoint,
-+            token_endpoint: endpoints.token_endpoint,
-+            revocation_endpoint: endpoints.revocation_endpoint,
-+        };
 +        self.inner
 +            .oauth()
 +            .finish_login_with_journal(
 +                url.into(),
-+                endpoints,
++                endpoints.into(),
 +                attempt_id,
 +                stage_issued_tokens(custody),
 +                write_exchange_journal(journal),
++            )
++            .await?;
++        Ok(())
++    }
++
++    /// Journal and exchange a combined grant, then verify the ID token before admission.
++    ///
++    /// The issued pair is staged for cleanup before verification. Recovery of
++    /// a pending combined exchange only stages a pair for cleanup.
++    pub async fn login_with_combined_oauth_callback(
++        &self,
++        callback_url: String,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        custody: Arc<dyn OAuthIssuedTokenCustody>,
++        journal: Arc<dyn OAuthExchangeJournal>,
++        verifier: Arc<dyn OAuthCombinedIdTokenVerifier>,
++    ) -> Result<(), OAuthError> {
++        let url = Url::parse(&callback_url).map_err(|_| OAuthError::callback_url_invalid())?;
++        self.inner
++            .oauth()
++            .finish_combined_login(
++                url.into(),
++                endpoints.into(),
++                attempt_id,
++                stage_issued_tokens(custody),
++                write_exchange_journal(journal),
++                move |id_token, expected_nonce, authorization_code, access_token| {
++                    Box::pin(async move {
++                        verifier
++                            .verify(id_token, expected_nonce, authorization_code, access_token)
++                            .await
++                            .map_err(|_| SdkOAuthError::IdTokenVerificationFailed)
++                    })
++                },
 +            )
 +            .await?;
 +        Ok(())
@@ -405,6 +497,7 @@ index 84cf339..e19e489 100644
 +            }
 +            SdkOAuthExchangeRecovery::SignedIn => OAuthExchangeRecovery::SignedIn,
 +            SdkOAuthExchangeRecovery::Unresolved => OAuthExchangeRecovery::Unresolved,
++            SdkOAuthExchangeRecovery::StagedForCleanup => OAuthExchangeRecovery::StagedForCleanup,
 +        })
 +    }
 +
@@ -412,20 +505,83 @@ index 84cf339..e19e489 100644
      /// this device by way of a QR code.
      ///
 diff --git a/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs b/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
-index 4653423..d97e8b9 100644
+index 4653423..f0a1197 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs
 @@ -23,7 +23,7 @@ use ruma::{
  use tracing::{info, instrument};
  use url::Url;
-
+ 
 -use super::{ClientRegistrationData, OAuth, OAuthError};
-+use super::{ClientRegistrationData, OAuth, OAuthError, recovery::now_ms};
++use super::{COMBINED_ACCOUNT_SCOPE, ClientRegistrationData, OAuth, OAuthError, recovery::now_ms};
  use crate::{Result, authentication::oauth::AuthorizationValidationData};
-
+ 
  /// Builder type used to configure optional settings for authorization with an
-@@ -158,7 +158,13 @@ impl OAuthAuthCodeUrlBuilder {
-
+@@ -39,6 +39,7 @@ pub struct OAuthAuthCodeUrlBuilder {
+     redirect_uri: Url,
+     prompt: Option<Vec<Prompt>>,
+     login_hint: Option<String>,
++    combined: bool,
+ }
+ 
+ impl OAuthAuthCodeUrlBuilder {
+@@ -57,9 +58,17 @@ impl OAuthAuthCodeUrlBuilder {
+             redirect_uri,
+             prompt: None,
+             login_hint: None,
++            combined: false,
+         }
+     }
+ 
++    pub(super) fn for_combined_sign_in(mut self) -> Self {
++        self.combined = true;
++        self.scopes.insert(0, Scope::new("openid".into()));
++        self.scopes.push(Scope::new(COMBINED_ACCOUNT_SCOPE.into()));
++        self.prompt(vec![Prompt::from("select_account")])
++    }
++
+     /// Set the [`Prompt`] of the authorization URL.
+     ///
+     /// If this is not set, it is assumed that the user wants to log into an
+@@ -118,8 +127,24 @@ impl OAuthAuthCodeUrlBuilder {
+     /// request fails.
+     #[instrument(target = "matrix_sdk::client", skip_all)]
+     pub async fn build(self) -> Result<OAuthAuthorizationData, OAuthError> {
+-        let Self { oauth, registration_data, scopes, device_id, redirect_uri, prompt, login_hint } =
+-            self;
++        let Self {
++            oauth,
++            registration_data,
++            scopes,
++            device_id,
++            redirect_uri,
++            prompt,
++            login_hint,
++            combined,
++        } = self;
++
++        if !combined
++            && scopes.iter().any(|scope| {
++                scope.as_str().split_ascii_whitespace().any(|value| value == COMBINED_ACCOUNT_SCOPE)
++            })
++        {
++            return Err(OAuthError::CombinedVerificationRequired);
++        }
+ 
+         let server_metadata = oauth.server_metadata().await?;
+ 
+@@ -154,11 +179,24 @@ impl OAuthAuthCodeUrlBuilder {
+             request = request.add_extra_param("login_hint", login_hint);
+         }
+ 
++        // Generate nonce independently of state and S256 PKCE.
++        let nonce = combined.then(CsrfToken::new_random);
++        if let Some(nonce) = &nonce {
++            request = request.add_extra_param("nonce", nonce.secret().as_str());
++        }
++
+         let (url, state) = request.url();
+ 
          data.authorization_data.lock().await.insert(
              state.clone(),
 -            AuthorizationValidationData { server_metadata, device_id, redirect_uri, pkce_verifier },
@@ -435,18 +591,19 @@ index 4653423..d97e8b9 100644
 +                device_id,
 +                redirect_uri,
 +                pkce_verifier,
++                nonce,
 +            },
          );
-
+ 
          Ok(OAuthAuthorizationData { url, state })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/error.rs b/crates/matrix-sdk/src/authentication/oauth/error.rs
-index 428a7ff..97b0b27 100644
+index 428a7ff..3c451ad 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/error.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/error.rs
-@@ -74,6 +74,18 @@ pub enum OAuthError {
+@@ -74,6 +74,26 @@ pub enum OAuthError {
      #[error("authorization code grant failed: {0}")]
      AuthorizationCode(#[from] OAuthAuthorizationCodeError),
-
+ 
 +    /// Validated endpoints differ from the metadata saved for the callback state.
 +    #[error("validated OAuth endpoints do not match")]
 +    EndpointMismatch,
@@ -454,6 +611,14 @@ index 428a7ff..97b0b27 100644
 +    /// The redirect-denying token exchange could not be completed.
 +    #[error("OAuth custody token exchange failed")]
 +    CustodyTokenExchangeFailed,
++
++    /// The authorization requires the matching combined sign-in entry point.
++    #[error("combined OAuth sign-in requires ID token verification")]
++    CombinedVerificationRequired,
++
++    /// The combined response had no usable ID token or the verifier rejected it.
++    #[error("combined OAuth ID token verification failed")]
++    IdTokenVerificationFailed,
 +
 +    /// The caller could not establish durable custody of the issued tokens.
 +    #[error("OAuth token custody failed")]
@@ -534,7 +699,7 @@ index 02b60e8..d00c1ab 100644
              Ok(response)
          })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/mod.rs b/crates/matrix-sdk/src/authentication/oauth/mod.rs
-index 163b6d5..8848ab5 100644
+index 163b6d5..28b91c4 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/mod.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/mod.rs
 @@ -163,7 +163,7 @@
@@ -543,7 +708,7 @@ index 163b6d5..8848ab5 100644
  use std::time::Duration;
 -use std::{borrow::Cow, collections::HashMap, fmt, sync::Arc};
 +use std::{collections::HashMap, fmt, sync::Arc};
-
+ 
  use as_variant::as_variant;
  #[cfg(feature = "e2e-encryption")]
 @@ -174,7 +174,7 @@ use error::{
@@ -577,10 +742,10 @@ index 163b6d5..8848ab5 100644
  };
  use self::{
      http_client::OAuthHttpClient,
-@@ -282,10 +287,35 @@ pub struct OAuth {
+@@ -282,10 +287,41 @@ pub struct OAuth {
      http_client: OAuthHttpClient,
  }
-
+ 
 +/// Endpoints independently validated by the caller for this authorization.
 +/// Each string must match the SDK's saved metadata exactly.
 +#[derive(Debug)]
@@ -595,6 +760,11 @@ index 163b6d5..8848ab5 100644
 +    pub revocation_endpoint: String,
 +}
 +
++const COMBINED_ACCOUNT_SCOPE: &str = "urn:atum:account";
++
++type VerifyIdToken =
++    dyn FnOnce(String, String, String, String) -> BoxFuture<'static, Result<(), OAuthError>> + Send;
++
 +type StageIssuedTokens =
 +    dyn FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>> + Send;
 +
@@ -603,6 +773,7 @@ index 163b6d5..8848ab5 100644
 +    attempt_id: String,
 +    stage: Box<StageIssuedTokens>,
 +    journal: Option<Box<WriteExchangeJournal>>,
++    verify_id_token: Option<Box<VerifyIdToken>>,
 +}
 +
  impl OAuth {
@@ -613,7 +784,27 @@ index 163b6d5..8848ab5 100644
              #[cfg(test)]
              insecure_rewrite_https_to_http: false,
          };
-@@ -974,6 +1004,67 @@ impl OAuth {
+@@ -956,6 +992,19 @@ impl OAuth {
+         )
+     }
+ 
++    /// Build an authorization for the combined Matrix and Atum account grant.
++    ///
++    /// Complete it with [`Self::finish_combined_login`] to verify the response
++    /// against the nonce retained for this attempt.
++    pub fn login_combined(
++        &self,
++        redirect_uri: Url,
++        device_id: Option<OwnedDeviceId>,
++        registration_data: Option<ClientRegistrationData>,
++    ) -> OAuthAuthCodeUrlBuilder {
++        self.login(redirect_uri, device_id, registration_data, None).for_combined_sign_in()
++    }
++
+     /// Finish the login process.
+     ///
+     /// This method should be called after the URL returned by
+@@ -974,6 +1023,116 @@ impl OAuth {
      /// Returns an error if the authorization failed, if a request fails, or if
      /// the client was already logged in with a different session.
      pub async fn finish_login(&self, url_or_query: UrlOrQuery) -> Result<()> {
@@ -637,8 +828,13 @@ index 163b6d5..8848ab5 100644
 +        + Send
 +        + 'static,
 +    ) -> Result<()> {
-+        let custody =
-+            IssuedTokenCustody { endpoints, attempt_id, stage: Box::new(stage), journal: None };
++        let custody = IssuedTokenCustody {
++            endpoints,
++            attempt_id,
++            stage: Box::new(stage),
++            journal: None,
++            verify_id_token: None,
++        };
 +        self.finish_login_inner(url_or_query, Some(custody)).await
 +    }
 +
@@ -669,6 +865,50 @@ index 163b6d5..8848ab5 100644
 +            attempt_id,
 +            stage: Box::new(stage),
 +            journal: Some(Box::new(journal)),
++            verify_id_token: None,
++        };
++        self.finish_login_inner(url_or_query, Some(custody)).await
++    }
++
++    /// Finish a combined authorization using durable cleanup custody and a verifier.
++    ///
++    /// The verifier receives the ID token, saved nonce, returned authorization
++    /// code, and issued access token, in that order. It must validate the ID
++    /// token signature, issuer, audience, expiry, exact nonce, and any code and
++    /// access token hash claims. It runs after cleanup custody succeeds and
++    /// before the SDK installs or uses the issued tokens. Use a fresh client
++    /// and serialize this operation against recovery.
++    pub async fn finish_combined_login(
++        &self,
++        url_or_query: UrlOrQuery,
++        endpoints: OAuthValidatedEndpoints,
++        attempt_id: String,
++        stage: impl FnOnce(String, SessionTokens) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + 'static,
++        journal: impl Fn(
++            String,
++            Option<OAuthPendingExchange>,
++        ) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + Sync
++        + 'static,
++        verify_id_token: impl FnOnce(
++            String,
++            String,
++            String,
++            String,
++        ) -> BoxFuture<'static, Result<(), OAuthError>>
++        + Send
++        + 'static,
++    ) -> Result<()> {
++        self.require_fresh_recovery_client()?;
++        let custody = IssuedTokenCustody {
++            endpoints,
++            attempt_id,
++            stage: Box::new(stage),
++            journal: Some(Box::new(journal)),
++            verify_id_token: Some(Box::new(verify_id_token)),
 +        };
 +        self.finish_login_inner(url_or_query, Some(custody)).await
 +    }
@@ -680,17 +920,17 @@ index 163b6d5..8848ab5 100644
 +    ) -> Result<()> {
          let response = AuthorizationResponse::parse_url_or_query(&url_or_query)
              .map_err(|error| OAuthError::from(OAuthAuthorizationCodeError::from(error)))?;
-
-@@ -985,7 +1076,7 @@ impl OAuth {
+ 
+@@ -985,7 +1144,7 @@ impl OAuth {
              }
          };
-
+ 
 -        let device_id = self.finish_authorization(auth_code).await?;
 +        let device_id = self.finish_authorization(auth_code, custody).await?;
          self.load_session(device_id).await
      }
-
-@@ -1068,6 +1159,7 @@ impl OAuth {
+ 
+@@ -1068,6 +1227,7 @@ impl OAuth {
      async fn finish_authorization(
          &self,
          auth_code: AuthorizationCode,
@@ -698,11 +938,24 @@ index 163b6d5..8848ab5 100644
      ) -> Result<OwnedDeviceId, OAuthError> {
          let data = self.data().ok_or(OAuthError::NotAuthenticated)?;
          let client_id = data.client_id.clone();
-@@ -1079,21 +1171,67 @@ impl OAuth {
+@@ -1079,21 +1239,84 @@ impl OAuth {
              .remove(&auth_code.state)
              .ok_or(OAuthAuthorizationCodeError::InvalidState)?;
-
+ 
 -        let token_uri = TokenUrl::from_url(validation_data.server_metadata.token_endpoint.clone());
++        let combined = validation_data.nonce.is_some();
++        if combined != custody.as_ref().is_some_and(|custody| custody.verify_id_token.is_some()) {
++            return Err(OAuthError::CombinedVerificationRequired);
++        }
+ 
+-        let response = OAuthClient::new(client_id)
+-            .set_token_uri(token_uri)
+-            .exchange_code(oauth2::AuthorizationCode::new(auth_code.code))
+-            .set_pkce_verifier(validation_data.pkce_verifier)
+-            .set_redirect_uri(Cow::Owned(validation_data.redirect_uri))
+-            .request_async(self.http_client())
+-            .await
+-            .map_err(OAuthAuthorizationCodeError::RequestToken)?;
 +        let metadata = &validation_data.server_metadata;
 +        let custody_http_client = if let Some(custody) = &custody {
 +            let endpoints = &custody.endpoints;
@@ -717,15 +970,11 @@ index 163b6d5..8848ab5 100644
 +        } else {
 +            None
 +        };
-
--        let response = OAuthClient::new(client_id)
--            .set_token_uri(token_uri)
--            .exchange_code(oauth2::AuthorizationCode::new(auth_code.code))
--            .set_pkce_verifier(validation_data.pkce_verifier)
--            .set_redirect_uri(Cow::Owned(validation_data.redirect_uri))
--            .request_async(self.http_client())
--            .await
--            .map_err(OAuthAuthorizationCodeError::RequestToken)?;
+ 
+-        self.client.auth_ctx().set_session_tokens(SessionTokens {
+-            access_token: response.access_token().secret().clone(),
+-            refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
+-        });
 +        if let Some(custody) = &custody
 +            && let Some(journal) = &custody.journal
 +        {
@@ -739,18 +988,16 @@ index 163b6d5..8848ab5 100644
 +                device_id: validation_data.device_id.to_string(),
 +                authorization_started_at_ms: validation_data.started_at_ms,
 +                last_prepared_at_ms: 0,
++                cleanup_only: combined,
 +            };
 +            validate_journal_token_endpoint(&metadata.token_endpoint)?;
 +            exchange.arm(journal.as_ref()).await?;
 +        }
-
--        self.client.auth_ctx().set_session_tokens(SessionTokens {
--            access_token: response.access_token().secret().clone(),
--            refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
--        });
++
 +        // Use the endpoint from the consumed state's metadata and the same form
 +        // builder as recovery. The browser callback cannot choose the endpoint.
-+        let tokens = exchange_authorization_code(
++        let verification_code = combined.then(|| auth_code.code.clone());
++        let exchange = exchange_authorization_code(
 +            custody_http_client.as_ref().unwrap_or(self.http_client()),
 +            client_id,
 +            metadata.token_endpoint.clone(),
@@ -767,6 +1014,7 @@ index 163b6d5..8848ab5 100644
 +            }
 +        })?;
 +
++        let tokens = exchange.session_tokens;
 +        if let Some(custody) = custody {
 +            (custody.stage)(custody.attempt_id.clone(), tokens.clone())
 +                .await
@@ -774,12 +1022,21 @@ index 163b6d5..8848ab5 100644
 +            if let Some(journal) = custody.journal {
 +                recovery::clear_journal(journal.as_ref(), custody.attempt_id).await?;
 +            }
++            if let Some(verify) = custody.verify_id_token {
++                let id_token = exchange.id_token.ok_or(OAuthError::IdTokenVerificationFailed)?;
++                let nonce =
++                    validation_data.nonce.ok_or(OAuthError::CombinedVerificationRequired)?;
++                let code = verification_code.ok_or(OAuthError::CombinedVerificationRequired)?;
++                verify(id_token, nonce.secret().clone(), code, tokens.access_token.clone())
++                    .await
++                    .map_err(|_| OAuthError::IdTokenVerificationFailed)?;
++            }
 +        }
 +        self.client.auth_ctx().set_session_tokens(tokens);
-
+ 
          Ok(validation_data.device_id)
      }
-@@ -1810,6 +1948,9 @@ pub struct UserSession {
+@@ -1810,6 +2033,9 @@ pub struct UserSession {
  /// Authorization Code flow.
  #[derive(Debug)]
  struct AuthorizationValidationData {
@@ -788,13 +1045,23 @@ index 163b6d5..8848ab5 100644
 +
      /// The metadata of the server,
      server_metadata: AuthorizationServerMetadata,
-
+ 
+@@ -1821,6 +2047,9 @@ struct AuthorizationValidationData {
+ 
+     /// A string to correlate the authorization request to the token request.
+     pkce_verifier: PkceCodeVerifier,
++
++    /// The expected ID-token nonce for a combined authorization.
++    nonce: Option<CsrfToken>,
+ }
+ 
+ /// The data returned by the server in the redirect URI after a successful
 diff --git a/crates/matrix-sdk/src/authentication/oauth/recovery.rs b/crates/matrix-sdk/src/authentication/oauth/recovery.rs
 new file mode 100644
-index 0000000..ed871b7
+index 0000000..e547817
 --- /dev/null
 +++ b/crates/matrix-sdk/src/authentication/oauth/recovery.rs
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,298 @@
 +// Copyright 2026 Atum Platform
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -809,14 +1076,19 @@ index 0000000..ed871b7
 +// See the License for the specific language governing permissions and
 +// limitations under the License.
 +
-+use std::borrow::Cow;
++use std::{borrow::Cow, fmt};
 +
 +use matrix_sdk_base::BoxFuture;
 +use oauth2::{
-+    AuthorizationCode, PkceCodeVerifier, RedirectUrl, RefreshToken, TokenResponse, TokenUrl,
-+    basic::{BasicClient, BasicErrorResponseType},
++    AuthorizationCode, ExtraTokenFields, PkceCodeVerifier, RedirectUrl, RefreshToken,
++    StandardRevocableToken, StandardTokenResponse, TokenResponse, TokenUrl,
++    basic::{
++        BasicErrorResponse, BasicErrorResponseType, BasicRevocationErrorResponse,
++        BasicTokenIntrospectionResponse, BasicTokenType,
++    },
 +};
 +use ruma::MilliSecondsSinceUnixEpoch;
++use serde::{Deserialize, Serialize};
 +use url::Url;
 +
 +use super::{
@@ -861,6 +1133,8 @@ index 0000000..ed871b7
 +    pub authorization_started_at_ms: u64,
 +    /// Local Unix time in milliseconds just before arming the latest POST.
 +    pub last_prepared_at_ms: u64,
++    /// Combined grants recovered after a lost response may only be staged for cleanup.
++    pub cleanup_only: bool,
 +}
 +
 +/// Outcome of a single recovery invocation.
@@ -871,11 +1145,13 @@ index 0000000..ed871b7
 +        /// Absolute retry timestamp in Unix milliseconds.
 +        retry_after_ms: u64,
 +    },
-+    /// MAS rejected the replay with HTTP 400 `invalid_grant`. The journal was cleared.
++    /// A legacy replay returned HTTP 400 `invalid_grant` and cleared the journal.
 +    FreshSignInRequired,
 +    /// The replay issued tokens and login completed after durable custody.
 +    SignedIn,
-+    /// The timing is inconsistent or too old to rely on retention. The journal remains.
++    /// The replay issued tokens and they were durably staged solely for cleanup.
++    StagedForCleanup,
++    /// Recovery could not establish the grant's state. The journal remains.
 +    Unresolved,
 +}
 +
@@ -984,10 +1260,14 @@ index 0000000..ed871b7
 +        )
 +        .await
 +        {
-+            Ok(tokens) => tokens,
++            Ok(response) => response.session_tokens,
 +            Err(RequestTokenError::ServerResponse(error))
 +                if *error.error() == BasicErrorResponseType::InvalidGrant =>
 +            {
++                if exchange.cleanup_only {
++                    // This reply cannot establish that a previously issued pair was revoked.
++                    return Ok(OAuthExchangeRecovery::Unresolved);
++                }
 +                clear_journal(&journal, exchange.attempt_id).await?;
 +                return Ok(OAuthExchangeRecovery::FreshSignInRequired);
 +            }
@@ -998,6 +1278,9 @@ index 0000000..ed871b7
 +            .await
 +            .map_err(|_| OAuthError::CustodyFailed)?;
 +        clear_journal(&journal, exchange.attempt_id).await?;
++        if exchange.cleanup_only {
++            return Ok(OAuthExchangeRecovery::StagedForCleanup);
++        }
 +        auth_data
 +            .get_or_init(|| async {
 +                AuthData::OAuth(OAuthAuthData { client_id, authorization_data: Default::default() })
@@ -1020,6 +1303,33 @@ index 0000000..ed871b7
 +    Ok(())
 +}
 +
++#[derive(Deserialize, Serialize)]
++struct IdTokenFields {
++    // Keep decoding the issued pair even if the issuer sent a malformed ID token.
++    id_token: Option<serde_json::Value>,
++}
++
++impl fmt::Debug for IdTokenFields {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("IdTokenFields").finish_non_exhaustive()
++    }
++}
++
++impl ExtraTokenFields for IdTokenFields {}
++
++type AuthorizationCodeClient = oauth2::Client<
++    BasicErrorResponse,
++    StandardTokenResponse<IdTokenFields, BasicTokenType>,
++    BasicTokenIntrospectionResponse,
++    StandardRevocableToken,
++    BasicRevocationErrorResponse,
++>;
++
++pub(super) struct AuthorizationCodeTokens {
++    pub(super) session_tokens: SessionTokens,
++    pub(super) id_token: Option<String>,
++}
++
 +pub(super) async fn exchange_authorization_code(
 +    http_client: &OAuthHttpClient,
 +    client_id: ClientId,
@@ -1027,8 +1337,8 @@ index 0000000..ed871b7
 +    code: AuthorizationCode,
 +    pkce_verifier: PkceCodeVerifier,
 +    redirect_uri: RedirectUrl,
-+) -> Result<SessionTokens, OAuthRequestError<BasicErrorResponseType>> {
-+    let response = BasicClient::new(client_id)
++) -> Result<AuthorizationCodeTokens, OAuthRequestError<BasicErrorResponseType>> {
++    let response = AuthorizationCodeClient::new(client_id)
 +        .set_token_uri(TokenUrl::from_url(token_endpoint))
 +        .exchange_code(code)
 +        .set_pkce_verifier(pkce_verifier)
@@ -1036,13 +1346,22 @@ index 0000000..ed871b7
 +        .request_async(http_client)
 +        .await?;
 +
-+    Ok(SessionTokens {
-+        access_token: response.access_token().secret().clone(),
-+        refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
++    Ok(AuthorizationCodeTokens {
++        session_tokens: SessionTokens {
++            access_token: response.access_token().secret().clone(),
++            refresh_token: response.refresh_token().map(RefreshToken::secret).cloned(),
++        },
++        id_token: response
++            .extra_fields()
++            .id_token
++            .as_ref()
++            .and_then(serde_json::Value::as_str)
++            .filter(|token| !token.is_empty())
++            .map(str::to_owned),
 +    })
 +}
 diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-index b430ae0..573398d 100644
+index b430ae0..259c0d7 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
 @@ -1,20 +1,32 @@
@@ -1054,7 +1373,7 @@ index b430ae0..573398d 100644
 +    },
 +    time::Duration,
 +};
-
+ 
  use anyhow::Context as _;
  use assert_matches::assert_matches;
 -use matrix_sdk_base::{sleep::sleep, store::RoomLoadSettings, ttl::TtlValue};
@@ -1072,44 +1391,48 @@ index b430ae0..573398d 100644
 +    Mock, MockServer, ResponseTemplate,
 +    matchers::{method, path},
 +};
-
+ 
  use super::{
-     AuthorizationCode, AuthorizationError, AuthorizationResponse, OAuth, OAuthAuthorizationData,
+-    AuthorizationCode, AuthorizationError, AuthorizationResponse, OAuth, OAuthAuthorizationData,
 -    OAuthError, RedirectUriQueryParseError,
-+    OAuthError, OAuthExchangeRecovery, OAuthPendingExchange, OAuthValidatedEndpoints,
-+    RedirectUriQueryParseError, SessionTokens,
++    AuthorizationCode, AuthorizationError, AuthorizationResponse, COMBINED_ACCOUNT_SCOPE, OAuth,
++    OAuthAuthorizationData, OAuthError, OAuthExchangeRecovery, OAuthPendingExchange,
++    OAuthValidatedEndpoints, RedirectUriQueryParseError, SessionTokens,
 +    recovery::{RECOVERY_DELAY_MS, now_ms},
  };
  use crate::{
      Client, Error, SessionChange,
-@@ -408,6 +420,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -408,6 +420,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
 +        started_at_ms: now_ms(),
++        nonce: None,
          server_metadata: server_metadata.clone(),
          device_id: owned_device_id!("D3V1C31D"),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -463,6 +476,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -463,6 +477,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
 +        started_at_ms: now_ms(),
++        nonce: None,
          server_metadata: server_metadata.clone(),
          device_id: owned_device_id!("D3V1C31D"),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -507,6 +521,7 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -507,6 +523,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
 +        started_at_ms: now_ms(),
++        nonce: None,
          server_metadata,
          device_id: wrong_device_id.to_owned(),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -551,6 +566,481 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -551,6 +569,726 @@ async fn test_finish_login() -> anyhow::Result<()> {
      Ok(())
  }
-
+ 
 +#[async_test]
 +async fn test_finish_login_with_custody_wrong_endpoint() -> anyhow::Result<()> {
 +    let server = MatrixMockServer::new().await;
@@ -1482,6 +1805,7 @@ index b430ae0..573398d 100644
 +            device_id: "D3V1C31D".into(),
 +            authorization_started_at_ms: now,
 +            last_prepared_at_ms: now,
++            cleanup_only: false,
 +        });
 +        journal
 +    }
@@ -1548,17 +1872,13 @@ index b430ae0..573398d 100644
 +    server: &MatrixMockServer,
 +) -> anyhow::Result<(UrlOrQuery, OAuthValidatedEndpoints)> {
 +    let server_metadata = server.oauth().server_metadata();
-+    let endpoints = OAuthValidatedEndpoints {
-+        issuer: server_metadata.issuer.to_string(),
-+        authorization_endpoint: server_metadata.authorization_endpoint.to_string(),
-+        token_endpoint: server_metadata.token_endpoint.to_string(),
-+        revocation_endpoint: server_metadata.revocation_endpoint.to_string(),
-+    };
++    let endpoints = fixture_endpoints(server);
 +    let (_, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
 +    let prev = oauth.data().unwrap().authorization_data.lock().await.insert(
 +        CsrfToken::new("custody-state".into()),
 +        AuthorizationValidationData {
 +            started_at_ms: now_ms(),
++            nonce: None,
 +            server_metadata,
 +            device_id: owned_device_id!("D3V1C31D"),
 +            redirect_uri: RedirectUrl::new(REDIRECT_URI_STRING.into())?,
@@ -1583,6 +1903,254 @@ index b430ae0..573398d 100644
 +    }
 +    assert!(client.session_tokens().is_none());
 +    assert!(client.session_meta().is_none());
++}
++
++fn fixture_endpoints(server: &MatrixMockServer) -> OAuthValidatedEndpoints {
++    let metadata = server.oauth().server_metadata();
++    OAuthValidatedEndpoints {
++        issuer: metadata.issuer.to_string(),
++        authorization_endpoint: metadata.authorization_endpoint.to_string(),
++        token_endpoint: metadata.token_endpoint.to_string(),
++        revocation_endpoint: metadata.revocation_endpoint.to_string(),
++    }
++}
++
++#[async_test]
++async fn test_combined_oauth_requires_matching_authorization_mode() -> anyhow::Result<()> {
++    let server = MatrixMockServer::new().await;
++    server.oauth().mock_server_metadata().ok().expect(3).mount().await;
++    let client = server.client_builder().registered_with_oauth().build().await;
++    let oauth = client.oauth();
++    let redirect = mock_redirect_uri();
++    let refused = oauth
++        .login(redirect.clone(), None, None, Some(vec![Scope::new(COMBINED_ACCOUNT_SCOPE.into())]))
++        .build()
++        .await;
++    assert_matches!(refused, Err(OAuthError::CombinedVerificationRequired));
++
++    let combined = oauth
++        .login_combined(redirect.clone(), Some(owned_device_id!("DEVICE0001")), None)
++        .build()
++        .await?;
++    let second = oauth.login_combined(redirect.clone(), None, None).build().await?;
++    let legacy = oauth.login(redirect, None, None, None).build().await?;
++    let query = |data: &OAuthAuthorizationData| {
++        data.url.query_pairs().into_owned().collect::<std::collections::HashMap<_, _>>()
++    };
++    let first = query(&combined);
++    let second = query(&second);
++    for name in ["nonce", "state", "code_challenge"] {
++        assert!(!first[name].is_empty());
++        assert_ne!(first[name], second[name]);
++    }
++    assert_ne!(first["nonce"], first["state"]);
++    assert_eq!(first["prompt"], "select_account");
++    assert_eq!(
++        first["scope"],
++        "openid urn:matrix:client:api:* urn:matrix:client:device:DEVICE0001 urn:atum:account"
++    );
++    assert_eq!(first["code_challenge_method"], "S256");
++    assert!(!first.contains_key("login_hint"));
++    assert!(!query(&legacy).contains_key("nonce"));
++
++    let callback = UrlOrQuery::Query(format!("code=42&state={}", combined.state.secret()));
++    assert_matches!(oauth.finish_login(callback).await, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CombinedVerificationRequired);
++    });
++
++    let callback = UrlOrQuery::Query(format!("code=42&state={}", legacy.state.secret()));
++    let result = oauth
++        .finish_combined_login(
++            callback,
++            fixture_endpoints(&server),
++            "attempt".into(),
++            unexpected_custody,
++            |_, _| panic!("a mode mismatch must not write the journal"),
++            |_, _, _, _| panic!("a mode mismatch must not verify"),
++        )
++        .await;
++    assert_matches!(result, Err(Error::OAuth(error)) => {
++        assert_matches!(*error, OAuthError::CombinedVerificationRequired);
++    });
++    assert!(
++        server
++            .received_requests()
++            .await
++            .unwrap()
++            .iter()
++            .all(|request| { request.method == http::Method::GET })
++    );
++    Ok(())
++}
++
++#[async_test]
++async fn test_combined_oauth_verifies_only_after_custody_and_before_admission() -> anyhow::Result<()>
++{
++    for (id_token, accepts) in [
++        (Some(serde_json::json!("fixture-id-token")), true),
++        (Some(serde_json::json!("fixture-id-token")), false),
++        (None, false),
++        (Some(serde_json::json!({"malformed": true})), false),
++    ] {
++        let server = MatrixMockServer::new().await;
++        server.oauth().mock_server_metadata().ok().mount().await;
++        let client = server.client_builder().registered_with_oauth().build().await;
++        let oauth = client.oauth();
++        let auth = oauth.login_combined(mock_redirect_uri(), None, None).build().await?;
++        let nonce = auth.url.query_pairs().find(|(key, _)| key == "nonce").unwrap().1.into_owned();
++        let challenge =
++            auth.url.query_pairs().find(|(key, _)| key == "code_challenge").unwrap().1.into_owned();
++        let callback =
++            UrlOrQuery::Query(format!("code=fixture-code&state={}", auth.state.secret()));
++
++        let mut body = serde_json::json!({
++            "token_type": "Bearer",
++            "access_token": "fixture-access",
++            "refresh_token": "fixture-refresh",
++        });
++        let expects_verifier = id_token.as_ref().is_some_and(serde_json::Value::is_string);
++        if let Some(id_token) = id_token {
++            body["id_token"] = id_token;
++        }
++        let journal = TestExchangeJournal::default();
++        let journal_at_post = journal.clone();
++        Mock::given(method("POST"))
++            .and(path("/oauth2/token"))
++            .respond_with(move |request: &wiremock::Request| {
++                let pending = journal_at_post.pending().expect("journal before token request");
++                assert!(pending.cleanup_only);
++                let form: std::collections::HashMap<_, _> =
++                    url::form_urlencoded::parse(&request.body).collect();
++                assert_eq!(form["code"], "fixture-code");
++                assert_eq!(form["code_verifier"], pending.pkce_verifier.as_str());
++                let pkce = PkceCodeChallenge::from_code_verifier_sha256(
++                    &oauth2::PkceCodeVerifier::new(pending.pkce_verifier),
++                );
++                assert_eq!(pkce.as_str(), challenge);
++                ResponseTemplate::new(200).set_body_json(&body)
++            })
++            .expect(1)
++            .mount(&server)
++            .await;
++
++        let staged = Arc::new(AtomicBool::new(false));
++        let staged_by_callback = staged.clone();
++        let staged_at_whoami = staged.clone();
++        let verified = Arc::new(AtomicBool::new(false));
++        let verified_by_callback = verified.clone();
++        let verified_at_whoami = verified.clone();
++        let staged_at_verify = staged.clone();
++        let client_at_verify = client.clone();
++        let journal_at_verify = journal.clone();
++        Mock::given(method("GET"))
++            .and(path("/_matrix/client/v3/account/whoami"))
++            .respond_with(move |request: &wiremock::Request| {
++                assert!(staged_at_whoami.load(Ordering::SeqCst));
++                assert!(verified_at_whoami.load(Ordering::SeqCst));
++                assert_eq!(request.headers[http::header::AUTHORIZATION], "Bearer fixture-access");
++                ResponseTemplate::new(200)
++                    .set_body_json(serde_json::json!({"user_id": "@alice:example.org"}))
++            })
++            .expect(usize::from(accepts) as u64)
++            .mount(&server)
++            .await;
++
++        let result = oauth
++            .finish_combined_login(
++                callback,
++                fixture_endpoints(&server),
++                "attempt".into(),
++                move |attempt, tokens| {
++                    Box::pin(async move {
++                        assert_eq!(attempt, "attempt");
++                        assert_eq!(tokens.access_token, "fixture-access");
++                        assert_eq!(tokens.refresh_token.as_deref(), Some("fixture-refresh"));
++                        staged_by_callback.store(true, Ordering::SeqCst);
++                        Ok(())
++                    })
++                },
++                journal.writer(),
++                move |id_token, expected_nonce, authorization_code, access_token| {
++                    Box::pin(async move {
++                        assert!(staged_at_verify.load(Ordering::SeqCst));
++                        assert!(journal_at_verify.pending().is_none());
++                        assert!(client_at_verify.session_tokens().is_none());
++                        assert!(client_at_verify.session_meta().is_none());
++                        assert_eq!(id_token, "fixture-id-token");
++                        assert_eq!(expected_nonce, nonce);
++                        assert_eq!(authorization_code, "fixture-code");
++                        assert_eq!(access_token, "fixture-access");
++                        verified_by_callback.store(true, Ordering::SeqCst);
++                        if accepts { Ok(()) } else { Err(OAuthError::CustodyFailed) }
++                    })
++                },
++            )
++            .await;
++        assert!(staged.load(Ordering::SeqCst));
++        assert_eq!(verified.load(Ordering::SeqCst), expects_verifier);
++        assert!(journal.pending().is_none());
++        if accepts {
++            result?;
++            assert!(client.session_meta().is_some());
++        } else {
++            assert_matches!(result, Err(Error::OAuth(error)) => {
++                assert_matches!(*error, OAuthError::IdTokenVerificationFailed);
++            });
++            assert!(client.session_meta().is_none());
++            assert!(client.session_tokens().is_none());
++        }
++    }
++    Ok(())
++}
++
++#[async_test]
++async fn test_combined_oauth_lost_exchange_stages_only_for_cleanup() -> anyhow::Result<()> {
++    for valid_response in [true, false] {
++        let server = MatrixMockServer::new().await;
++        let client = server.client_builder().unlogged().build().await;
++        let journal = TestExchangeJournal::new(server.oauth().server_metadata().token_endpoint);
++        journal.0.lock().unwrap().as_mut().unwrap().cleanup_only = true;
++        let response = if valid_response {
++            ResponseTemplate::new(200).set_body_json(serde_json::json!({
++                "token_type": "Bearer",
++                "access_token": "fixture-access",
++                "refresh_token": "fixture-refresh",
++                "id_token": "fixture-id-token",
++            }))
++        } else {
++            ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "invalid_grant"}))
++        };
++        Mock::given(method("POST"))
++            .and(path("/oauth2/token"))
++            .respond_with(response)
++            .expect(1)
++            .mount(&server)
++            .await;
++        let outcome = recover_test_exchange(
++            &client.oauth(),
++            journal.make_eligible(),
++            &journal,
++            move |attempt, tokens| {
++                Box::pin(async move {
++                    assert!(valid_response);
++                    assert_eq!(attempt, "attempt");
++                    assert_eq!(tokens.access_token, "fixture-access");
++                    assert_eq!(tokens.refresh_token.as_deref(), Some("fixture-refresh"));
++                    Ok(())
++                })
++            },
++        )
++        .await?;
++        if valid_response {
++            assert_eq!(outcome, OAuthExchangeRecovery::StagedForCleanup);
++            assert!(journal.pending().is_none());
++        } else {
++            assert_eq!(outcome, OAuthExchangeRecovery::Unresolved);
++            assert!(journal.pending().unwrap().cleanup_only);
++        }
++        assert_no_authenticated_requests(&client, &server, 1).await;
++    }
++    Ok(())
 +}
 +
  #[async_test]

@@ -19,6 +19,7 @@ use the upstream package.
 | `26.10.15-atum.2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `0367555a1b7a1f0e775037ba1db2b9d93320255eb4919bcf781b32d3a9ada9c2` |
 | `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652` |
 | `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
+| `26.10.15-atum.3-rc3` (staged) | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.
@@ -46,3 +47,19 @@ for the API and the lost-response recovery contract.
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## RC3 combined sign-in
+
+The combined authorization entry point sends a fresh nonce with state and S256
+PKCE. Its callback stages the token pair for cleanup and requires the app to
+verify the ID token against the saved nonce before the SDK installs a session.
+The verifier receives the exact code and access token for checking their signed
+hashes. The app must bind the verified subject to the account being admitted.
+
+Combined recovery returns staged tokens for cleanup. Consumers must persist
+the cleanup-only journal field and handle the new recovery outcome. Existing
+installs can continue to use the paired RC2 binary and bindings.
+
+The focused Rust OAuth suite passed 26 tests. The pull request builds both
+Apple slices, generates Swift and checks the simulator link. The custody
+integration branch publishes a matched prerelease after its checks pass.

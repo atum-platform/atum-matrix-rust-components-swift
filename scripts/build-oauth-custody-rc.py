@@ -87,6 +87,10 @@ def main(source, bundle):
             "protocol OAuthIssuedTokenCustody",
             "protocol OAuthExchangeJournal",
             "enum OAuthExchangeRecovery",
+            "func urlForCombinedOauth(",
+            "func loginWithCombinedOauthCallback(",
+            "protocol OAuthCombinedIdTokenVerifier",
+            "case stagedForCleanup",
             "func fetchGlobalAccountDataRaw(",
         ):
             if marker not in binding:
