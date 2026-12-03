@@ -1,6 +1,8 @@
 name: OAuth custody RC
 
 on:
+  pull_request:
+    branches: [feat/oauth-custody-hook]
   workflow_dispatch:
   # GitHub requires the workflow on the default branch for manual dispatch.
   # Bootstrap the branch-only RC without merging the workflow into main.
@@ -20,20 +22,21 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RC_TAG: 26.10.15-atum.3-rc2
+  RC_TAG: 26.10.15-atum.3-rc3
   RUST_VERSION: 1.96.0
   CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
 
 jobs:
   rust-tests:
-    if: github.ref == 'refs/heads/feat/oauth-custody-hook'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/feat/oauth-custody-hook'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: matrix-org/matrix-rust-sdk
@@ -48,13 +51,14 @@ jobs:
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --lib authentication::oauth::tests
 
   ios-build:
-    if: github.ref == 'refs/heads/feat/oauth-custody-hook'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/feat/oauth-custody-hook'
     runs-on: macos-26
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: matrix-org/matrix-rust-sdk
@@ -74,6 +78,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feat/oauth-custody-hook'
     needs: [rust-tests, ios-build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -101,15 +106,15 @@ jobs:
           cp "$bundle/Sources/MatrixRustSDK/"*.swift Sources/MatrixRustSDK/
           cp "$bundle/Package.swift" Package.swift
           cp "$receipt" patches/atum-oauth-custody-build-receipt.json
-          sed -i "s/RC_CHECKSUM_PENDING/$checksum/" README.md
-          printf '\n## RC2 hosted verification\n\nMatrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
-            "$run_url" "$checksum" >> docs/session-logs/2026-11-30-auth-a2-oauth-custody.md
+          sed -i "s/RC_CHECKSUM_PENDING/$checksum/; /$RC_TAG/s/ (staged)//" README.md
+          printf '\n## RC3 hosted verification\n\nMatrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
+            "$run_url" "$checksum" >> README.md
           git diff --check
-          git add Package.swift README.md Sources/MatrixRustSDK patches/atum-oauth-custody-build-receipt.json docs/session-logs/2026-11-30-auth-a2-oauth-custody.md
+          git add Package.swift README.md Sources/MatrixRustSDK patches/atum-oauth-custody-build-receipt.json
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "release: pair OAuth recovery Swift bindings with RC2 binary"
+            commit -m "release: pair combined OAuth Swift bindings with RC3 binary"
           git push origin "HEAD:$GITHUB_REF"
           gh release create "$RC_TAG" "$archive" "$receipt" \
             --target "$(git rev-parse HEAD)" --prerelease \
-            --title "AUTH-A2 OAuth custody and recovery RC2" \
-            --notes "Adds a durable pre-POST journal and pinned MAS lost-exchange recovery. Generated Swift and XCFramework come from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."
+            --title "Combined OAuth verification RC3" \
+            --notes "Adds nonce-bound combined login with mandatory ID-token verification and cleanup-only recovery. Generated Swift and XCFramework come from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."
