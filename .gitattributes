@@ -1,2 +1,4 @@
 # Preserve UniFFI's generated Swift bytes for the build receipt.
 Sources/MatrixRustSDK/*.swift whitespace=-blank-at-eol
+# Unified diff context lines represent blank lines as a single space.
+patches/*.patch whitespace=-blank-at-eol

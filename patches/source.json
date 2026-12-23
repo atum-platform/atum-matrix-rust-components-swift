@@ -3,35 +3,31 @@
   "runtimeSelected": false,
   "status": "SOURCE_PATCH_CANDIDATE_NOT_DISTRIBUTED",
   "upstreamURL": "https://github.com/matrix-org/matrix-rust-sdk.git",
-  "upstreamRevision": "97a1589b70bd122c1d66e0d68ea008d8554076a5",
+  "upstreamRevision": "997dd25af8db25ae7464a55f9bef20052bfb8185",
   "swiftDistribution": {
     "url": "https://github.com/element-hq/matrix-rust-components-swift.git",
-    "revision": "dbdf59e13d0eade7fd9cbd01cfd564693b85b761",
-    "release": "26.10.15",
-    "officialBinarySHA256": "38a5321ebaeea65bc162b838330c70812f967e1a5fd878c649ce9ff3d6dbc853"
+    "revision": "178508a6f05dba697b008500b82788c464104955",
+    "release": "26.12.17",
+    "officialBinarySHA256": "98476b4273fbaa0f28135c6eabbaf3488f9aa7ed63c6055a3af3baf4789fc097"
   },
   "license": "Apache-2.0",
   "licenseSHA256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
   "rustToolchain": "1.96.0",
-  "patch": "sdk/phone-26.10.15-founder/atum-phone.patch",
-  "patchSHA256": "d7b68182ed249fbc27b0993eedd7390c389ad844a121172727d34284b9247694",
+  "patch": "sdk/phone-26.12.17/atum-phone.patch",
+  "patchSHA256": "c5bd3ac4a67f224c669dd80478ed3dd7a90f26222f153932f32b251bb99a1ad8",
   "preimageSHA256": {
-    "bindings/matrix-sdk-ffi/src/room/mod.rs": "51e051f7e96237fda4116757643e0684f37f56f3f620293827bd34816df20d7d",
-    "crates/matrix-sdk-ui/src/room_list_service/mod.rs": "a640b115a2c66e330ef86a79d23a1ec4531d2eff1fe3be1632208f0269ea9f2c",
-    "crates/matrix-sdk-ui/tests/integration/room_list_service.rs": "4e41efbd13c8c0cb48af7db978a9e780029907da6b7614c52a182a51671f4523",
-    "crates/matrix-sdk/src/error.rs": "3e926d4b5141ceabddb6a4591e2e07a387fde8972c67b2817f6222e257948796",
-    "crates/matrix-sdk/tests/integration/send_queue.rs": "2fac4ad67353bc7fb53c4c3c562f83561c666e6db44bd6c8f1be1350e9a4422b"
+    "bindings/matrix-sdk-ffi/src/room/mod.rs": "4818ff6b8ed3e2750e8611ea4cd3b4a0b7b55e200ea026a3b6fcc8e20c400d89",
+    "crates/matrix-sdk-ui/src/room_list_service/mod.rs": "2c54372cfdaa1a53eae7a3f04427b5c055e75e3e5bfdaa670b7a14241c6d3710",
+    "crates/matrix-sdk-ui/tests/integration/room_list_service.rs": "8ef366c67283f116bed158596cad78e01c346808afa01a505074e7c564a514c4",
+    "crates/matrix-sdk/src/error.rs": "ec2780e866aa1e548aa72137064ade255fc3de1c8c74238b22fda139db93796c",
+    "crates/matrix-sdk/tests/integration/send_queue.rs": "556047333913b5980e7e4a97bdc460a628f9862c659c9040de37d00825ed2026"
   },
-  "scope": "Additive source-only Founder required-state and authoritative account-data fetch bridge; no selected distribution or app pin change in this commit.",
+  "scope": "Rebased Atum phone patch for matrix-rust-sdk 0.21.0 (26.12.17): cached room account-data raw read, authoritative global account-data raw fetch, exact ATUM_REQUIRED_STATE, reverse-proxy 520-529 transient retries, and sync Room send-queue Tokio runtime guard.",
   "patchedSHA256": {
-    "bindings/matrix-sdk-ffi/src/room/mod.rs": "c501ffa98374656bfa63e9ca8175b33c32f92d25e60cce74185bc4fc6015ce6f",
-    "crates/matrix-sdk-ui/src/room_list_service/mod.rs": "043133e4a19d276ffd55d269d648b9be78cd62ac0f944587e752078df055e2e4",
-    "crates/matrix-sdk-ui/tests/integration/room_list_service.rs": "3882bbf0749df82705d0a0385de455b4b631c5fbabe9e879176a300da92ae18e",
-    "crates/matrix-sdk/src/error.rs": "dcf374e1939916374a6cd197940b258d61f0b2137bb531d6d3e207dfac84ace3",
-    "crates/matrix-sdk/tests/integration/send_queue.rs": "142c159f7bf2b2f3c86814cf67af4837445d837971c620ced1ac2b0faaa7d396"
-  },
-  "generatedFrom": {
-    "pendingManifestSHA256": "fbd8f21dfb3bcbfadf4b62cdfef5ef64f0ffef080918218f47cc507e1f98339b",
-    "upstreamRevision": "97a1589b70bd122c1d66e0d68ea008d8554076a5"
+    "bindings/matrix-sdk-ffi/src/room/mod.rs": "2601797823f442922aeb499fb5dcb30ad646d8ba2746b9f168b0acdb0b7c4ae9",
+    "crates/matrix-sdk-ui/src/room_list_service/mod.rs": "3cb780021c06f9dd98c0691b646906ffc82d0486b0c975fbba7065698e539ed1",
+    "crates/matrix-sdk-ui/tests/integration/room_list_service.rs": "8c9bdea2e8b17195e519b0e82fdb3a112e5e0f4b7c32210285281c46ff1f0066",
+    "crates/matrix-sdk/src/error.rs": "d5f4e705a066a5674471f2a2b818116fb0d945da76d79cb736abb327aef4f800",
+    "crates/matrix-sdk/tests/integration/send_queue.rs": "ef358b7f93599d21f85cdc4265cfdeb0894726715bec3a49aaa22f3a1790bdc0"
   }
 }

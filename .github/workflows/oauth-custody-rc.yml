@@ -2,16 +2,15 @@ name: OAuth custody RC
 
 on:
   pull_request:
-    branches: [feat/oauth-custody-hook]
+    branches: [release/26.12.17-atum.1]
   workflow_dispatch:
-  # GitHub requires the workflow on the default branch for manual dispatch.
-  # Bootstrap the branch-only RC without merging the workflow into main.
   push:
-    branches: [feat/oauth-custody-hook]
+    branches: [release/26.12.17-atum.1]
     paths:
       - .github/workflows/oauth-custody-rc.yml
       - patches/atum-oauth-custody.patch
       - patches/atum-phone.patch
+      - patches/source.json
       - scripts/build-oauth-custody-rc.py
 
 permissions:
@@ -22,16 +21,16 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RC_TAG: 26.10.15-atum.3-rc3
+  RC_TAG: 26.12.17-atum.1
   RUST_VERSION: 1.96.0
   CARGO_BUILD_JOBS: "2"
   CARGO_INCREMENTAL: "0"
 
 jobs:
   rust-tests:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/feat/oauth-custody-hook'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/release/26.12.17-atum.1'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -40,18 +39,21 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: matrix-org/matrix-rust-sdk
-          ref: 97a1589b70bd122c1d66e0d68ea008d8554076a5
+          ref: 997dd25af8db25ae7464a55f9bef20052bfb8185
           path: rust-source
           persist-credentials: false
-      - name: Run Matrix OAuth unit tests
+      - name: Run patched Matrix Rust SDK unit tests
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           git -C rust-source apply "$PWD/patches/atum-phone.patch" "$PWD/patches/atum-oauth-custody.patch"
           cd rust-source
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --lib authentication::oauth::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --lib error::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --lib room_list_service::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ffi --lib room::tests
 
   ios-build:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/feat/oauth-custody-hook'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/release/26.12.17-atum.1'
     runs-on: macos-26
     timeout-minutes: 150
     steps:
@@ -62,7 +64,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: matrix-org/matrix-rust-sdk
-          ref: 97a1589b70bd122c1d66e0d68ea008d8554076a5
+          ref: 997dd25af8db25ae7464a55f9bef20052bfb8185
           path: rust-source
           persist-credentials: false
       - name: Build and link the iOS package
@@ -78,7 +80,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feat/oauth-custody-hook'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/release/26.12.17-atum.1'
     needs: [rust-tests, ios-build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -90,7 +92,7 @@ jobs:
         with:
           name: oauth-custody-rc
           path: ${{ runner.temp }}/oauth-custody-rc
-      - name: Commit matched sources and publish the release candidate
+      - name: Commit matched sources and publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -107,14 +109,16 @@ jobs:
           cp "$bundle/Package.swift" Package.swift
           cp "$receipt" patches/atum-oauth-custody-build-receipt.json
           sed -i "s/RC_CHECKSUM_PENDING/$checksum/; /$RC_TAG/s/ (staged)//" README.md
-          printf '\n## RC3 hosted verification\n\nMatrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
-            "$run_url" "$checksum" >> README.md
+          grep -q "$checksum" README.md
+          ! grep -q "RC_CHECKSUM_PENDING" README.md
+          printf '\n## %s hosted verification\n\nMatrix Rust unit tests (`matrix-sdk`, `matrix-sdk-ui`, `matrix-sdk-ffi`) and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
+            "$RC_TAG" "$run_url" "$checksum" >> README.md
           git diff --check
           git add Package.swift README.md Sources/MatrixRustSDK patches/atum-oauth-custody-build-receipt.json
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "release: pair combined OAuth Swift bindings with RC3 binary"
+            commit -m "release: pair $RC_TAG Swift bindings with XCFramework binary"
           git push origin "HEAD:$GITHUB_REF"
           gh release create "$RC_TAG" "$archive" "$receipt" \
-            --target "$(git rev-parse HEAD)" --prerelease \
-            --title "Combined OAuth verification RC3" \
-            --notes "Adds nonce-bound combined login with mandatory ID-token verification and cleanup-only recovery. Generated Swift and XCFramework come from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."
+            --target "$(git rev-parse HEAD)" \
+            --title "Atum Matrix Rust SDK $RC_TAG" \
+            --notes "Rebased onto matrix-org/matrix-rust-sdk@997dd25af8db25ae7464a55f9bef20052bfb8185 (matrix-sdk 0.21.0, matching element-hq/matrix-rust-components-swift@26.12.17) with Atum phone and OAuth custody patches. Generated Swift bindings and XCFramework come from the same build. Archive SHA-256: $checksum. Build and tests: $run_url."

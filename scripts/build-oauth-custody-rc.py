@@ -27,6 +27,28 @@ def sha256(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def rewrite_xtask_swift(original: str, rust: str) -> str:
+    """Pin all `rustup run stable` cargo invocations in xtask/src/swift.rs."""
+    replacements = (
+        (
+            "rustup run stable cargo build -p {ffi_crate} --features {ffi_features}",
+            f"rustup run {rust} cargo build --locked -p {{ffi_crate}} --features {{ffi_features}}",
+        ),
+        (
+            "rustup run stable cargo rustc -p {crate_name} --crate-type staticlib --target {triple} --profile {profile} --features {ffi_features}",
+            f"rustup run {rust} cargo rustc --locked -p {{crate_name}} --crate-type staticlib --target {{triple}} --profile {{profile}} --features {{ffi_features}}",
+        ),
+    )
+    updated = original
+    for old, new in replacements:
+        if updated.count(old) != 1:
+            raise ValueError(f"Unexpected upstream xtask build invocation count for: {old}")
+        updated = updated.replace(old, new)
+    if "rustup run stable" in updated:
+        raise ValueError("Unhandled `rustup run stable` invocation remains in xtask/src/swift.rs")
+    return updated
+
+
 def main(source, bundle):
     rust = os.environ["RUST_VERSION"]
     tag = os.environ["RC_TAG"]
@@ -35,28 +57,26 @@ def main(source, bundle):
     if upstream != manifest["upstreamRevision"] or rust != manifest["rustToolchain"]:
         raise ValueError("Unexpected Rust source revision or toolchain")
 
+    phone_patch = ROOT / "patches/atum-phone.patch"
+    if sha256(phone_patch) != manifest["patchSHA256"]:
+        raise ValueError("patches/atum-phone.patch digest does not match patches/source.json")
+
     patches = [
-        ROOT / "patches/atum-phone.patch",
+        phone_patch,
         ROOT / "patches/atum-oauth-custody.patch",
     ]
     subprocess.run(["git", "apply", *patches], cwd=source, check=True)
 
-    # Use the same locked xtask build as the previous phone release.
+    # Pin the upstream xtask Swift build to the exact locked toolchain.
     xtask = source / "xtask/src/swift.rs"
-    original = xtask.read_text()
-    floating = "rustup run stable cargo build -p matrix-sdk-ffi"
-    if original.count(floating) != 3:
-        raise ValueError("Unexpected upstream xtask build invocations")
-    xtask.write_text(original.replace(
-        floating, f"rustup run {rust} cargo build --locked -p matrix-sdk-ffi"
-    ))
+    xtask.write_text(rewrite_xtask_swift(xtask.read_text(), rust))
 
     bundle.mkdir()
     with TemporaryDirectory(dir=bundle.parent) as temporary:
         stage = Path(temporary) / "package"
         command = [
             "cargo", f"+{rust}", "run", "--locked", "-p", "xtask", "--",
-            "swift", "build-framework", "--release", "--sequentially",
+            "swift", "build-framework", "--release",
             "--ios-deployment-target", "26.0", "--components-path", stage,
         ]
         for target in TARGETS:
@@ -91,6 +111,7 @@ def main(source, bundle):
             "func loginWithCombinedOauthCallback(",
             "protocol OAuthCombinedIdTokenVerifier",
             "case stagedForCleanup",
+            "func accountDataRaw(",
             "func fetchGlobalAccountDataRaw(",
         ):
             if marker not in binding:

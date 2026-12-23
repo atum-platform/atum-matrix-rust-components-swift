@@ -4,8 +4,9 @@ Swift Package distribution of Atum's patched build of
 [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk), used by the Atum
 iOS app. It mirrors the layout of
 [element-hq/matrix-rust-components-swift](https://github.com/element-hq/matrix-rust-components-swift)
-release `26.10.15`, with a small patch on top (see [NOTICE](NOTICE) and
-[`patches/atum-phone.patch`](patches/atum-phone.patch)).
+release `26.12.17`, with Atum's patches on top (see [NOTICE](NOTICE),
+[`patches/atum-phone.patch`](patches/atum-phone.patch), and
+[`patches/atum-oauth-custody.patch`](patches/atum-oauth-custody.patch)).
 
 This is not a general-purpose fork. It is published so that Swift Package Manager can
 resolve Atum's app dependency without private credentials. For your own projects,
@@ -20,6 +21,7 @@ use the upstream package.
 | `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652` |
 | `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
 | `26.10.15-atum.3-rc3` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f` |
+| `26.12.17-atum.1` (staged) | `26.12.17` | `997dd25af8db25ae7464a55f9bef20052bfb8185` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.

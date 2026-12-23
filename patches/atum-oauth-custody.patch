@@ -147,22 +147,23 @@ index 4b8d77e..2ec5e47 100644
      }
  }
 diff --git a/bindings/matrix-sdk-ffi/src/client.rs b/bindings/matrix-sdk-ffi/src/client.rs
-index 84cf339..ae6e9cd 100644
+index 474588e..a0bc0cd 100644
 --- a/bindings/matrix-sdk-ffi/src/client.rs
 +++ b/bindings/matrix-sdk-ffi/src/client.rs
-@@ -30,7 +30,10 @@ use matrix_sdk::{
+@@ -31,8 +31,10 @@ use matrix_sdk::{
      Account, AuthApi, AuthSession, Client as MatrixClient, Error, SessionChange, SessionTokens,
-     ToDeviceMessage as SdkToDeviceMessage,
+     Subscriber, ToDeviceMessage as SdkToDeviceMessage,
      authentication::oauth::{
 -        ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError, OAuthSession,
+-        qrcode::QrCodeLoginSupport,
 +        ClientId, OAuthAuthorizationData, OAuthError as SdkOAuthError,
 +        OAuthExchangeRecovery as SdkOAuthExchangeRecovery,
 +        OAuthPendingExchange as SdkOAuthPendingExchange, OAuthSession,
-+        OAuthValidatedEndpoints as SdkOAuthValidatedEndpoints,
++        OAuthValidatedEndpoints as SdkOAuthValidatedEndpoints, qrcode::QrCodeLoginSupport,
      },
      deserialized_responses::RawAnySyncOrStrippedTimelineEvent,
      event_cache::SearchBackfillStrategy,
-@@ -66,7 +69,8 @@ use matrix_sdk::{
+@@ -74,7 +76,8 @@ use matrix_sdk::{
  #[cfg(feature = "experimental-x509-identity-verification")]
  use matrix_sdk_base::crypto::x509::RawX509Signature;
  use matrix_sdk_common::{
@@ -172,7 +173,7 @@ index 84cf339..ae6e9cd 100644
  };
  use matrix_sdk_ui::{
      notification_client::{
-@@ -359,6 +363,165 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
+@@ -386,6 +389,165 @@ pub trait RawX509Verifier: SyncOutsideWasm + SendOutsideWasm + Debug {
      fn verify(&self, message: Vec<u8>, sig: RawX509Signature) -> bool;
  }
  
@@ -338,7 +339,7 @@ index 84cf339..ae6e9cd 100644
  #[derive(Clone, Copy, uniffi::Record)]
  pub struct TransmissionProgress {
      pub current: u64,
-@@ -756,6 +919,28 @@ impl Client {
+@@ -883,6 +1045,28 @@ impl Client {
          Ok(Arc::new(data))
      }
  
@@ -367,7 +368,7 @@ index 84cf339..ae6e9cd 100644
      /// Aborts an existing OAuth login operation that might have been cancelled,
      /// failed etc.
      pub async fn abort_oauth_auth(&self, authorization_data: Arc<OAuthAuthorizationData>) {
-@@ -764,13 +949,135 @@ impl Client {
+@@ -891,13 +1075,135 @@ impl Client {
  
      /// Completes the OAuth login process.
      pub async fn login_with_oauth_callback(&self, callback_url: String) -> Result<(), OAuthError> {
@@ -597,10 +598,10 @@ index 4653423..f0a1197 100644
  
          Ok(OAuthAuthorizationData { url, state })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/error.rs b/crates/matrix-sdk/src/authentication/oauth/error.rs
-index 428a7ff..3c451ad 100644
+index 23799a2..3dc6e67 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/error.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/error.rs
-@@ -74,6 +74,26 @@ pub enum OAuthError {
+@@ -76,6 +76,26 @@ pub enum OAuthError {
      #[error("authorization code grant failed: {0}")]
      AuthorizationCode(#[from] OAuthAuthorizationCodeError),
  
@@ -634,7 +635,7 @@ index 02b60e8..d00c1ab 100644
 @@ -20,10 +20,14 @@ use oauth2::{
  };
  use oauth2_reqwest::ReqwestClient;
-
+ 
 +use super::OAuthError;
 +
  /// An HTTP client for making OAuth 2.0 requests.
@@ -649,7 +650,7 @@ index 02b60e8..d00c1ab 100644
 @@ -32,6 +36,32 @@ pub(super) struct OAuthHttpClient {
      pub(super) insecure_rewrite_https_to_http: bool,
  }
-
+ 
 +impl OAuthHttpClient {
 +    #[cfg(not(target_family = "wasm"))]
 +    pub(super) fn without_redirects(&self) -> Result<Self, OAuthError> {
@@ -678,11 +679,11 @@ index 02b60e8..d00c1ab 100644
 +
  impl<'c> AsyncHttpClient<'c> for OAuthHttpClient {
      type Error = HttpClientError<reqwest::Error>;
-
+ 
 @@ -55,7 +85,17 @@ impl<'c> AsyncHttpClient<'c> for OAuthHttpClient {
                  request
              };
-
+ 
 -            let response = self.inner.call(request).await?;
 +            let mut response = self.inner.call(request).await?;
 +            if self.require_token_status
@@ -695,14 +696,14 @@ index 02b60e8..d00c1ab 100644
 +                // proxy/server errors and redirects. These must keep the journal.
 +                response.body_mut().clear();
 +            }
-
+ 
              Ok(response)
          })
 diff --git a/crates/matrix-sdk/src/authentication/oauth/mod.rs b/crates/matrix-sdk/src/authentication/oauth/mod.rs
-index 163b6d5..28b91c4 100644
+index 9d9274d..705acfa 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/mod.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/mod.rs
-@@ -163,7 +163,7 @@
+@@ -182,7 +182,7 @@
  use std::sync::OnceLock;
  #[cfg(feature = "e2e-encryption")]
  use std::time::Duration;
@@ -711,7 +712,7 @@ index 163b6d5..28b91c4 100644
  
  use as_variant::as_variant;
  #[cfg(feature = "e2e-encryption")]
-@@ -174,7 +174,7 @@ use error::{
+@@ -193,7 +193,7 @@ use error::{
  };
  #[cfg(feature = "e2e-encryption")]
  use matrix_sdk_base::crypto::types::qr_login::QrCodeData;
@@ -720,7 +721,7 @@ index 163b6d5..28b91c4 100644
  #[cfg(feature = "e2e-encryption")]
  use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
  use oauth2::{
-@@ -204,6 +204,7 @@ pub mod error;
+@@ -224,6 +224,7 @@ pub mod error;
  mod http_client;
  #[cfg(feature = "e2e-encryption")]
  pub mod qrcode;
@@ -728,7 +729,7 @@ index 163b6d5..28b91c4 100644
  pub mod registration;
  #[cfg(all(test, not(target_family = "wasm")))]
  mod tests;
-@@ -215,9 +216,13 @@ use self::qrcode::{
+@@ -235,10 +236,14 @@ use self::qrcode::{
      GrantLoginWithGeneratedQrCode, GrantLoginWithScannedQrCode, LoginWithGeneratedQrCode,
      LoginWithQrCode,
  };
@@ -737,12 +738,13 @@ index 163b6d5..28b91c4 100644
 +};
  pub use self::{
      auth_code_builder::{OAuthAuthCodeUrlBuilder, OAuthAuthorizationData},
-     error::OAuthError,
+     device_code::DeviceCodeLogin,
+     error::{DeviceCodeLoginError, OAuthError},
 +    recovery::{OAuthExchangeRecovery, OAuthPendingExchange},
  };
  use self::{
      http_client::OAuthHttpClient,
-@@ -282,10 +287,41 @@ pub struct OAuth {
+@@ -303,10 +308,41 @@ pub struct OAuth {
      http_client: OAuthHttpClient,
  }
  
@@ -784,7 +786,7 @@ index 163b6d5..28b91c4 100644
              #[cfg(test)]
              insecure_rewrite_https_to_http: false,
          };
-@@ -956,6 +992,19 @@ impl OAuth {
+@@ -1133,6 +1169,19 @@ impl OAuth {
          )
      }
  
@@ -804,7 +806,7 @@ index 163b6d5..28b91c4 100644
      /// Finish the login process.
      ///
      /// This method should be called after the URL returned by
-@@ -974,6 +1023,116 @@ impl OAuth {
+@@ -1151,6 +1200,116 @@ impl OAuth {
      /// Returns an error if the authorization failed, if a request fails, or if
      /// the client was already logged in with a different session.
      pub async fn finish_login(&self, url_or_query: UrlOrQuery) -> Result<()> {
@@ -921,7 +923,7 @@ index 163b6d5..28b91c4 100644
          let response = AuthorizationResponse::parse_url_or_query(&url_or_query)
              .map_err(|error| OAuthError::from(OAuthAuthorizationCodeError::from(error)))?;
  
-@@ -985,7 +1144,7 @@ impl OAuth {
+@@ -1162,7 +1321,7 @@ impl OAuth {
              }
          };
  
@@ -930,7 +932,7 @@ index 163b6d5..28b91c4 100644
          self.load_session(device_id).await
      }
  
-@@ -1068,6 +1227,7 @@ impl OAuth {
+@@ -1245,6 +1404,7 @@ impl OAuth {
      async fn finish_authorization(
          &self,
          auth_code: AuthorizationCode,
@@ -938,7 +940,7 @@ index 163b6d5..28b91c4 100644
      ) -> Result<OwnedDeviceId, OAuthError> {
          let data = self.data().ok_or(OAuthError::NotAuthenticated)?;
          let client_id = data.client_id.clone();
-@@ -1079,21 +1239,84 @@ impl OAuth {
+@@ -1256,21 +1416,84 @@ impl OAuth {
              .remove(&auth_code.state)
              .ok_or(OAuthAuthorizationCodeError::InvalidState)?;
  
@@ -1036,7 +1038,7 @@ index 163b6d5..28b91c4 100644
  
          Ok(validation_data.device_id)
      }
-@@ -1810,6 +2033,9 @@ pub struct UserSession {
+@@ -2060,6 +2283,9 @@ pub struct UserSession {
  /// Authorization Code flow.
  #[derive(Debug)]
  struct AuthorizationValidationData {
@@ -1046,7 +1048,7 @@ index 163b6d5..28b91c4 100644
      /// The metadata of the server,
      server_metadata: AuthorizationServerMetadata,
  
-@@ -1821,6 +2047,9 @@ struct AuthorizationValidationData {
+@@ -2071,6 +2297,9 @@ struct AuthorizationValidationData {
  
      /// A string to correlate the authorization request to the token request.
      pkce_verifier: PkceCodeVerifier,
@@ -1361,7 +1363,7 @@ index 0000000..e547817
 +    })
 +}
 diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-index b430ae0..259c0d7 100644
+index a34449b..06fbb6a 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
 @@ -1,20 +1,32 @@
@@ -1378,11 +1380,11 @@ index b430ae0..259c0d7 100644
  use assert_matches::assert_matches;
 -use matrix_sdk_base::{sleep::sleep, store::RoomLoadSettings, ttl::TtlValue};
 +use matrix_sdk_base::{BoxFuture, sleep::sleep, store::RoomLoadSettings, ttl::TtlValue};
- use matrix_sdk_test::async_test;
+ use matrix_sdk_test::{TestAuthToken, TestDevice, User, async_test};
  use oauth2::{ClientId, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope};
  use ruma::{
      DeviceId, ServerName, api::client::discovery::get_authorization_server_metadata::v1::Prompt,
-     device_id, owned_device_id, user_id,
+     device_id, owned_device_id, serde::Raw, user_id,
  };
 -use tokio::sync::broadcast::error::TryRecvError;
 +use tokio::sync::{Notify, broadcast::error::TryRecvError};
@@ -1393,16 +1395,16 @@ index b430ae0..259c0d7 100644
 +};
  
  use super::{
--    AuthorizationCode, AuthorizationError, AuthorizationResponse, OAuth, OAuthAuthorizationData,
--    OAuthError, RedirectUriQueryParseError,
-+    AuthorizationCode, AuthorizationError, AuthorizationResponse, COMBINED_ACCOUNT_SCOPE, OAuth,
-+    OAuthAuthorizationData, OAuthError, OAuthExchangeRecovery, OAuthPendingExchange,
-+    OAuthValidatedEndpoints, RedirectUriQueryParseError, SessionTokens,
+-    AuthorizationCode, AuthorizationError, AuthorizationResponse, DeviceCodeLoginError, OAuth,
+-    OAuthAuthorizationData, OAuthError, RedirectUriQueryParseError,
++    AuthorizationCode, AuthorizationError, AuthorizationResponse, COMBINED_ACCOUNT_SCOPE,
++    DeviceCodeLoginError, OAuth, OAuthAuthorizationData, OAuthError, OAuthExchangeRecovery,
++    OAuthPendingExchange, OAuthValidatedEndpoints, RedirectUriQueryParseError, SessionTokens,
 +    recovery::{RECOVERY_DELAY_MS, now_ms},
+     registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType},
  };
  use crate::{
-     Client, Error, SessionChange,
-@@ -408,6 +420,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -409,6 +421,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
@@ -1411,7 +1413,7 @@ index b430ae0..259c0d7 100644
          server_metadata: server_metadata.clone(),
          device_id: owned_device_id!("D3V1C31D"),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -463,6 +477,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -464,6 +478,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
@@ -1420,7 +1422,7 @@ index b430ae0..259c0d7 100644
          server_metadata: server_metadata.clone(),
          device_id: owned_device_id!("D3V1C31D"),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -507,6 +523,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -508,6 +524,8 @@ async fn test_finish_login() -> anyhow::Result<()> {
      let redirect_uri = REDIRECT_URI_STRING;
      let (_pkce_code_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
      let auth_validation_data = AuthorizationValidationData {
@@ -1429,7 +1431,7 @@ index b430ae0..259c0d7 100644
          server_metadata,
          device_id: wrong_device_id.to_owned(),
          redirect_uri: RedirectUrl::new(redirect_uri.to_owned())?,
-@@ -551,6 +569,726 @@ async fn test_finish_login() -> anyhow::Result<()> {
+@@ -552,6 +570,726 @@ async fn test_finish_login() -> anyhow::Result<()> {
      Ok(())
  }
  
