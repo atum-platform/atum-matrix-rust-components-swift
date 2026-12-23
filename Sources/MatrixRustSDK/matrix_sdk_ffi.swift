@@ -921,6 +921,58 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func canDeactivateAccount()  -> Bool
     
     /**
+     * Checks which modes of QR code login this client supports to grant a
+     * login to a new client.
+     *
+     * This is meant for an existing client that is logged in. For a new
+     * client that wants to log in, use
+     * [`Client::check_qr_login_support()`] instead.
+     *
+     * Call this before offering to grant a login with a QR code, to only offer
+     * the supported modes to the user. For example, this avoids the
+     * [`HumanQrGrantLoginError::UnsupportedProtocol`] error when the
+     * authorization server doesn't support the device authorization grant.
+     *
+     * This returns [`QrCodeLoginSupport::Unsupported`] unless OAuth 2.0 was
+     * used to log in this client and the authorization server supports the
+     * device authorization grant. Otherwise, scanning a QR code is supported,
+     * and generating a QR code is supported if the homeserver supports
+     * creating rendezvous sessions.
+     *
+     * Returns an error if the support can't be fetched from the servers, so
+     * that it can be retried later.
+     *
+     * Granting a login also requires this device to have the private
+     * cross-signing keys, which is usually the case once it is verified. This
+     * isn't checked here, because it can change when this device is verified.
+     * Otherwise, granting a login fails with
+     * [`HumanQrGrantLoginError::MissingSecretsBackup`].
+     *
+     * [`HumanQrGrantLoginError::MissingSecretsBackup`]: crate::qr_code::HumanQrGrantLoginError::MissingSecretsBackup
+     * [`HumanQrGrantLoginError::UnsupportedProtocol`]: crate::qr_code::HumanQrGrantLoginError::UnsupportedProtocol
+     */
+    func checkQrGrantLoginSupport() async throws  -> QrCodeLoginSupport
+    
+    /**
+     * Checks which modes of QR code login this client supports to log in.
+     *
+     * This is meant for a new client that isn't logged in yet. For an
+     * existing client that wants to grant a login to a new client, use
+     * [`Client::check_qr_grant_login_support()`] instead.
+     *
+     * Call this before offering to log in with a QR code, to only offer the
+     * supported modes to the user.
+     *
+     * Scanning a QR code is always supported, so this never returns
+     * [`QrCodeLoginSupport::Unsupported`]. Generating a QR code is supported
+     * if the homeserver supports creating rendezvous sessions.
+     *
+     * Returns an error if the support can't be fetched from the homeserver,
+     * so that it can be retried later.
+     */
+    func checkQrLoginSupport() async throws  -> QrCodeLoginSupport
+    
+    /**
      * Clear all the non-critical caches for this Client instance.
      *
      * WARNING: This will clear all the caches, including the base store (state
@@ -938,11 +990,12 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * it via dropping the previous and re-creating it, restarting their
      * application, or any other similar means.
      *
-     * - This will get rid of the backing state store file, if provided.
      * - This will empty all the room's persisted event caches, so all rooms
      * will start as if they were empty.
-     * - This will empty the media cache according to the current media
-     * retention policy.
+     * - This will delete the search index.
+     * - This will close all the stores, then get rid of the backing state
+     * store, event cache store and media store files, if provided. The
+     * crypto store is kept.
      */
     func clearCaches(syncService: SyncService?) async throws 
     
@@ -964,9 +1017,9 @@ public protocol ClientProtocol: AnyObject, Sendable {
     
     /**
      * Login using JWT This is an implementation of the custom_login
-     * https://docs.rs/matrix-sdk/latest/matrix_sdk/matrix_auth/struct.MatrixAuth.html#method.login_custom
+     * <https://docs.rs/matrix-sdk/latest/matrix_sdk/matrix_auth/struct.MatrixAuth.html#method.login_custom>
      * For more information on logging in with JWT:
-     * https://element-hq.github.io/synapse/latest/jwt.html
+     * <https://element-hq.github.io/synapse/latest/jwt.html>
      */
     func customLoginWithJwt(jwt: String, initialDeviceName: String?, deviceId: String?) async throws 
     
@@ -994,9 +1047,10 @@ public protocol ClientProtocol: AnyObject, Sendable {
      *
      * Some deployments must not emit any request to the well-known URI of
      * their domain. When disabled, [`Client::tile_server`] returns `None`,
-     * [`Client::well_known_rtc_transports`] returns an empty list, and
-     * [`Client::discover_rtc_transports`] doesn't fall back to the well-known
-     * `m.rtc_foci`, relying only on the MSC4143 discovery endpoint.
+     * [`matrix_sdk::Client::well_known_rtc_transports`] returns an empty list,
+     * and [`matrix_sdk::Client::discover_rtc_transports`] doesn't fall
+     * back to the well-known `m.rtc_foci`, relying only on the MSC4143
+     * discovery endpoint.
      */
     func disableWellKnownLookup(disable: Bool) 
     
@@ -1007,8 +1061,8 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * `GET /_matrix/client/v1/rtc/transports` endpoint (MSC4143). If the
      * homeserver doesn't implement that endpoint, this falls back to the
      * `m.rtc_foci` field of the well-known, unless well-known discovery was
-     * disabled with [`ClientBuilder::disable_well_known_lookup`] or
-     * [`Client::disable_well_known_lookup`].
+     * disabled with [`crate::ClientBuilder::disable_well_known_lookup`] or
+     * [`crate::Client::disable_well_known_lookup`].
      *
      * Returns `None` if neither source could provide transports, which is kept
      * distinct from an empty list, i.e. a homeserver that advertises no
@@ -1049,6 +1103,45 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func fetchMediaPreviewConfig() async throws  -> MediaPreviewConfig?
     
     /**
+     * Fetch the presence of a user from the homeserver.
+     */
+    func fetchPresence(userId: String) async throws  -> PresenceInfo
+    
+    /**
+     * Fetch the server's message retention policy configuration.
+     *
+     * Returns the server-level retention policy limits and any per-room
+     * overrides defined by the server, or `None` if the homeserver doesn't
+     * implement the endpoint.
+     *
+     * This always makes a request to the homeserver. On success, the
+     * response is stored in the client's cache and persisted in the state
+     * store, so it can be read with [`Client::retention_configuration`],
+     * even after a restart without connectivity.
+     *
+     * See
+     * [MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)
+     * for more info.
+     */
+    func fetchRetentionConfiguration() async throws  -> RetentionConfiguration?
+    
+    /**
+     * Get a media file's content from the cache only, without fetching it from
+     * the network.
+     *
+     * Returns `None` if it isn't cached.
+     */
+    func getCachedMediaContent(mediaSource: MediaSource) async throws  -> Data?
+    
+    /**
+     * Get a media thumbnail from the cache only, without fetching it from the
+     * network.
+     *
+     * Returns `None` if it isn't cached.
+     */
+    func getCachedMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64, animated: Bool) async throws  -> Data?
+    
+    /**
      * Get the first existing DM room with the given user, if any.
      */
     func getDmRoom(userId: String) throws  -> Room?
@@ -1065,19 +1158,26 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func getInviteAvatarsDisplayPolicy() async throws  -> InviteAvatars?
     
     /**
+     * Get the room invite permission stored in the cache.
+     *
+     * A missing configuration is treated as unrestricted.
+     */
+    func getInvitePermission() async throws  -> InvitePermissionState
+    
+    /**
      * Gets the `max_upload_size` value from the homeserver, which controls the
      * max size a media upload request can have.
      */
     func getMaxMediaUploadSize() async throws  -> UInt64
     
-    func getMediaContent(mediaSource: MediaSource) async throws  -> Data
+    func getMediaContent(mediaSource: MediaSource, progressWatcher: ProgressWatcher?) async throws  -> Data
     
     /**
      * Retrieves a media file from the media source
      *
      * Not available on Wasm platforms, due to lack of accessible file system.
      */
-    func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Bool, tempDir: String?) async throws  -> MediaFileHandle
+    func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Bool, tempDir: String?, progressWatcher: ProgressWatcher?) async throws  -> MediaFileHandle
     
     /**
      * Get the media previews timeline display policy currently stored in the
@@ -1085,7 +1185,15 @@ public protocol ClientProtocol: AnyObject, Sendable {
      */
     func getMediaPreviewDisplayPolicy() async throws  -> MediaPreviews?
     
-    func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64) async throws  -> Data
+    func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64, animated: Bool) async throws  -> Data
+    
+    /**
+     * Gets the rooms the current user shares with `user_id`.
+     *
+     * Pass the `next_batch` of a previous result as `from` to get the next
+     * batch, or `None` for the first one.
+     */
+    func getMutualRooms(userId: String, from: String?) async throws  -> MutualRooms
     
     func getNotificationSettings() async  -> NotificationSettings
     
@@ -1129,18 +1237,6 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func getStoreSizes() async throws  -> StoreSizes
     
     /**
-     * Allows generic GET requests to be made through the SDK's internal HTTP
-     * client. This is useful when the caller's native HTTP client wouldn't
-     * have the same configuration (such as certificates, proxies, etc.) This
-     * method returns the raw bytes of the response, so that any kind of
-     * resource can be fetched including images, files, etc.
-     *
-     * Note: When an HTTP error occurs, the error response can be found in the
-     * `ClientError::Generic`'s `details` field.
-     */
-    func getUrl(url: String) async throws  -> Data
-    
-    /**
      * Get the homeserver-generated preview for a URL, as OpenGraph JSON.
      *
      * # Arguments
@@ -1150,6 +1246,19 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * timestamp in milliseconds. Deprecated since Matrix 1.11; pass `None`.
      */
     func getUrlPreview(url: String, ts: UInt64?) async throws  -> String?
+    
+    /**
+     * Whether the user has joined at least one encrypted room, spaces
+     * excluded.
+     *
+     * The local cache is consulted first, falling back to asking the
+     * homeserver directly if no encrypted room is known. If the server
+     * does not answer in `timeout_ms` milliseconds, this returns an error.
+     *
+     * Clients should treat errors as "maybe encrypted", not as "not
+     * encrypted".
+     */
+    func hasEncryptedRooms(timeout: TimeInterval) async throws  -> Bool
     
     /**
      * The homeserver this client is configured to use.
@@ -1163,6 +1272,12 @@ public protocol ClientProtocol: AnyObject, Sendable {
      */
     func homeserverLoginDetails() async  -> HomeserverLoginDetails
     
+    /**
+     * The [`HttpClient`] used by this client, sharing its HTTP settings,
+     * request config and concurrency limits.
+     */
+    func httpClient()  -> HttpClient
+    
     func ignoreUser(userId: String) async throws 
     
     func ignoredUsers() async throws  -> [String]
@@ -1174,15 +1289,18 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * `GET /_matrix/client/v1/rtc/transports` endpoint (MSC4143). If the
      * homeserver doesn't implement it, the well-known `m.rtc_foci` are used as
      * a fallback, unless well-known discovery was disabled with
-     * [`ClientBuilder::disable_well_known_lookup`] or
+     * [`crate::ClientBuilder::disable_well_known_lookup`] or
      * [`Client::disable_well_known_lookup`].
+     *
+     * Both the `m.livekit` and the legacy `livekit` transport types count as
+     * LiveKit support.
      */
     func isLivekitRtcSupported() async throws  -> Bool
     
     /**
-     * Checks if the server supports login using a QR code.
+     * Checks if the server supports the mutual rooms API.
      */
-    func isLoginWithQrCodeSupported() async throws  -> Bool
+    func isMutualRoomsApiSupported() async throws  -> Bool
     
     /**
      * Checks if the server supports the Profiles sliding sync extension.
@@ -1193,6 +1311,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * Checks if the server supports the report room API.
      */
     func isReportRoomApiSupported() async throws  -> Bool
+    
+    /**
+     * Checks if the server supports the report user API.
+     */
+    func isReportUserApiSupported() async throws  -> Bool
     
     /**
      * Checks if a room alias is not in use yet.
@@ -1293,7 +1416,7 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * all events in a room including those inside threads.
      *
      * This is useful to mitigate backend led wrong iOS app badges and work
-     * around https://github.com/element-hq/element-x-ios/issues/3151
+     * around <https://github.com/element-hq/element-x-ios/issues/3151>
      */
     func markAllRoomsAsRead() async throws 
     
@@ -1349,6 +1472,19 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func observeRoomAccountDataEvent(roomId: String, eventType: RoomAccountDataEventType, listener: RoomAccountDataListener) throws  -> TaskHandle
     
     /**
+     * Subscribe to the total unread notification count of this [`Client`].
+     *
+     * The listener is called at most once every `min_interval` when new
+     * [`RoomInfoNotableUpdate`] are received. This interval mode is to avoid
+     * calculating hundreds of new values in a very small amount of time.
+     *
+     * An initial value will be reported as soon as the subscription starts.
+     *
+     * Use the returned [`TaskHandle`] to cancel the subscription.
+     */
+    func observeTotalUnreadNotifications(listener: TotalUnreadNotificationsListener, minInterval: TimeInterval)  -> TaskHandle
+    
+    /**
      * Perform database optimizations if any are available, i.e. vacuuming in
      * SQLite.
      */
@@ -1399,6 +1535,8 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func registerNotificationHandler(listener: SyncNotificationListener) async 
     
     func removeAvatar() async throws 
+    
+    func reportUser(userId: String, reason: String) async throws 
     
     func requestOpenidToken() async throws  -> OpenIdToken
     
@@ -1454,6 +1592,23 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func resume() async throws 
     
     /**
+     * Get the server's message retention policy configuration, from the cache
+     * if possible.
+     *
+     * If the cached value is missing or older than 6 hours, it is re-fetched
+     * from the homeserver with [`Client::fetch_retention_configuration`]. If
+     * that request fails (e.g. because there is no connectivity) and a stale
+     * value is cached, the stale value is returned instead. The only
+     * exception is when the homeserver doesn't implement the endpoint, in
+     * which case `None` is always returned.
+     *
+     * See
+     * [MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)
+     * for more info.
+     */
+    func retentionConfiguration() async throws  -> RetentionConfiguration?
+    
+    /**
      * Checks if a room alias exists in the current homeserver.
      */
     func roomAliasExists(roomAlias: String) async throws  -> Bool
@@ -1461,6 +1616,46 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func roomDirectorySearch()  -> RoomDirectorySearch
     
     func rooms()  -> [Room]
+    
+    /**
+     * Hand the delayed leave event of a MatrixRTC session over to the
+     * homeserver, through its `/rtc/livekit/delegate_delayed_leave` endpoint
+     * (MSC4195).
+     *
+     * # Arguments
+     *
+     * * `url` - The WebSocket URL of the LiveKit SFU that the user has
+     * connected to.
+     * * `room_id` - The room where the `m.rtc.member` event is present.
+     * * `slot_id` - The slot ID from the `m.rtc.member` event.
+     * * `member_id` - The `member.id` property of the `m.rtc.member` event.
+     * * `delay_id` - The ID of the delayed `m.rtc.member` leave event to
+     * delegate.
+     *
+     * Homeservers that don't implement the endpoint respond with an
+     * `M_UNRECOGNIZED` error.
+     */
+    func rtcLivekitDelegateDelayedLeave(url: String, roomId: String, slotId: String, memberId: String, delayId: String) async throws 
+    
+    /**
+     * Obtain a JWT to authenticate with a LiveKit SFU, through the
+     * homeserver's `/rtc/livekit/get_token` endpoint (MSC4195).
+     *
+     * # Arguments
+     *
+     * * `url` - The WebSocket URL of the LiveKit SFU to obtain a token for.
+     * * `room_id` - The room where the `m.rtc.member` event is present.
+     * * `slot_id` - The slot ID from the `m.rtc.member` event.
+     * * `member_id` - The `member.id` property of the user's own
+     * `m.rtc.member` event.
+     * * `server_name` - The server name of the sender of the `m.rtc.member`
+     * event that advertised the SFU. If `None`, the homeserver uses its own
+     * server name.
+     *
+     * Homeservers that don't implement the endpoint respond with an
+     * `M_UNRECOGNIZED` error.
+     */
+    func rtcLivekitGetToken(url: String, roomId: String, slotId: String, memberId: String, serverName: String?) async throws  -> String
     
     /**
      * Start a search backfill sweep in the background.
@@ -1553,6 +1748,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func setInviteAvatarsDisplayPolicy(policy: InviteAvatars) async throws 
     
     /**
+     * Set the room invite permission for this account.
+     */
+    func setInvitePermission(action: InvitePermissionAction) async throws 
+    
+    /**
      * Set the media previews timeline display policy
      */
     func setMediaPreviewDisplayPolicy(policy: MediaPreviews) async throws 
@@ -1625,6 +1825,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func subscribeToDuplicateKeyUploadErrors(listener: DuplicateKeyUploadErrorListener)  -> TaskHandle
     
     func subscribeToIgnoredUsers(listener: IgnoredUsersListener)  -> TaskHandle
+    
+    /**
+     * Subscribe to changes in the room invite permission configuration.
+     */
+    func subscribeToInvitePermission(listener: InvitePermissionListener) async throws  -> TaskHandle
     
     /**
      * Subscribe to changes in the media preview configuration.
@@ -1725,6 +1930,26 @@ public protocol ClientProtocol: AnyObject, Sendable {
     
     func unignoreUser(userId: String) async throws 
     
+    /**
+     * Cancel, restart or immediately send a previously scheduled delayed
+     * event ([MSC4140]).
+     *
+     * # Arguments
+     *
+     * * `delay_id` - The identifier returned by [`Room::send_delayed_event`]
+     * or [`Room::send_delayed_state_event`].
+     *
+     * * `action` - What should happen to the delayed event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [`Room::send_delayed_event`]: crate::room::Room::send_delayed_event
+     * [`Room::send_delayed_state_event`]: crate::room::Room::send_delayed_state_event
+     */
+    func updateDelayedEvent(delayId: String, action: DelayedEventUpdateAction, requestConfigOverride: RequestConfigOverride?) async throws 
+    
     func uploadAvatar(mimeType: String, data: Data) async throws 
     
     func uploadMedia(mimeType: String, data: Data, progressWatcher: ProgressWatcher?) async throws  -> String
@@ -1758,8 +1983,7 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * by the spec as external providers all have their own way to handle the
      * hint. However, it should be noted that when providing a user ID as a
      * hint for MAS (with no upstream provider), then the format to use is
-     * defined by [MSC4198]:
-     * https://github.com/matrix-org/matrix-spec-proposals/pull/4198
+     * defined by [MSC4198].
      *
      * - `device_id` - The unique ID that will be associated with the session.
      * If not set, a random one will be generated. It can be an existing
@@ -1772,6 +1996,8 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * and the device ID according to the
      * [specification](https://spec.matrix.org/v1.15/client-server-api/#allocated-scope-tokens)
      * are always requested.
+     *
+     * [MSC4198]: https://github.com/matrix-org/matrix-spec-proposals/pull/4198
      */
     func urlForOauth(oauthConfiguration: OAuthConfiguration, prompt: OAuthPrompt?, loginHint: String?, deviceId: String?, additionalScopes: [String]?) async throws  -> OAuthAuthorizationData
     
@@ -1781,6 +2007,17 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * The server name part of the current user ID
      */
     func userIdServerName() throws  -> String
+    
+    /**
+     * Checks if this client can grant a login to a new client by
+     * generating a QR code.
+     *
+     * This is only meant for an existing client that is logged in,
+     * despite its name. It is equivalent to checking whether
+     * [`Client::check_qr_grant_login_support()`] returns
+     * `QrCodeLoginSupport::ScanAndGenerate`.
+     */
+    func isLoginWithQrCodeSupported() async throws  -> Bool
     
     /**
      * Adds a recently used emoji to the list and uploads the updated
@@ -1799,8 +2036,9 @@ public protocol ClientProtocol: AnyObject, Sendable {
      *
      * The search service aggregates results of different kinds (currently only
      * messages) into a single reactive, paginated list of typed
-     * [`SearchResult`]s. Call [`SearchService::set_query`] to start or update
-     * the search, then [`SearchService::paginate`] to load more results.
+     * [`SearchServiceResult`]s. Call [`SearchService::set_query`] to start or
+     * update the search, then [`SearchService::paginate`] to load more
+     * results.
      */
     func searchService()  -> SearchService
     
@@ -2019,6 +2257,86 @@ open func canDeactivateAccount() -> Bool  {
 }
     
     /**
+     * Checks which modes of QR code login this client supports to grant a
+     * login to a new client.
+     *
+     * This is meant for an existing client that is logged in. For a new
+     * client that wants to log in, use
+     * [`Client::check_qr_login_support()`] instead.
+     *
+     * Call this before offering to grant a login with a QR code, to only offer
+     * the supported modes to the user. For example, this avoids the
+     * [`HumanQrGrantLoginError::UnsupportedProtocol`] error when the
+     * authorization server doesn't support the device authorization grant.
+     *
+     * This returns [`QrCodeLoginSupport::Unsupported`] unless OAuth 2.0 was
+     * used to log in this client and the authorization server supports the
+     * device authorization grant. Otherwise, scanning a QR code is supported,
+     * and generating a QR code is supported if the homeserver supports
+     * creating rendezvous sessions.
+     *
+     * Returns an error if the support can't be fetched from the servers, so
+     * that it can be retried later.
+     *
+     * Granting a login also requires this device to have the private
+     * cross-signing keys, which is usually the case once it is verified. This
+     * isn't checked here, because it can change when this device is verified.
+     * Otherwise, granting a login fails with
+     * [`HumanQrGrantLoginError::MissingSecretsBackup`].
+     *
+     * [`HumanQrGrantLoginError::MissingSecretsBackup`]: crate::qr_code::HumanQrGrantLoginError::MissingSecretsBackup
+     * [`HumanQrGrantLoginError::UnsupportedProtocol`]: crate::qr_code::HumanQrGrantLoginError::UnsupportedProtocol
+     */
+open func checkQrGrantLoginSupport()async throws  -> QrCodeLoginSupport  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_check_qr_grant_login_support(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeQrCodeLoginSupport_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Checks which modes of QR code login this client supports to log in.
+     *
+     * This is meant for a new client that isn't logged in yet. For an
+     * existing client that wants to grant a login to a new client, use
+     * [`Client::check_qr_grant_login_support()`] instead.
+     *
+     * Call this before offering to log in with a QR code, to only offer the
+     * supported modes to the user.
+     *
+     * Scanning a QR code is always supported, so this never returns
+     * [`QrCodeLoginSupport::Unsupported`]. Generating a QR code is supported
+     * if the homeserver supports creating rendezvous sessions.
+     *
+     * Returns an error if the support can't be fetched from the homeserver,
+     * so that it can be retried later.
+     */
+open func checkQrLoginSupport()async throws  -> QrCodeLoginSupport  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_check_qr_login_support(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeQrCodeLoginSupport_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Clear all the non-critical caches for this Client instance.
      *
      * WARNING: This will clear all the caches, including the base store (state
@@ -2036,11 +2354,12 @@ open func canDeactivateAccount() -> Bool  {
      * it via dropping the previous and re-creating it, restarting their
      * application, or any other similar means.
      *
-     * - This will get rid of the backing state store file, if provided.
      * - This will empty all the room's persisted event caches, so all rooms
      * will start as if they were empty.
-     * - This will empty the media cache according to the current media
-     * retention policy.
+     * - This will delete the search index.
+     * - This will close all the stores, then get rid of the backing state
+     * store, event cache store and media store files, if provided. The
+     * crypto store is kept.
      */
 open func clearCaches(syncService: SyncService?)async throws   {
     return
@@ -2119,9 +2438,9 @@ open func createRoom(request: CreateRoomParameters)async throws  -> String  {
     
     /**
      * Login using JWT This is an implementation of the custom_login
-     * https://docs.rs/matrix-sdk/latest/matrix_sdk/matrix_auth/struct.MatrixAuth.html#method.login_custom
+     * <https://docs.rs/matrix-sdk/latest/matrix_sdk/matrix_auth/struct.MatrixAuth.html#method.login_custom>
      * For more information on logging in with JWT:
-     * https://element-hq.github.io/synapse/latest/jwt.html
+     * <https://element-hq.github.io/synapse/latest/jwt.html>
      */
 open func customLoginWithJwt(jwt: String, initialDeviceName: String?, deviceId: String?)async throws   {
     return
@@ -2198,9 +2517,10 @@ open func deviceId()throws  -> String  {
      *
      * Some deployments must not emit any request to the well-known URI of
      * their domain. When disabled, [`Client::tile_server`] returns `None`,
-     * [`Client::well_known_rtc_transports`] returns an empty list, and
-     * [`Client::discover_rtc_transports`] doesn't fall back to the well-known
-     * `m.rtc_foci`, relying only on the MSC4143 discovery endpoint.
+     * [`matrix_sdk::Client::well_known_rtc_transports`] returns an empty list,
+     * and [`matrix_sdk::Client::discover_rtc_transports`] doesn't fall
+     * back to the well-known `m.rtc_foci`, relying only on the MSC4143
+     * discovery endpoint.
      */
 open func disableWellKnownLookup(disable: Bool)  {try! rustCall() {
         uniffiCallStatus in
@@ -2218,8 +2538,8 @@ open func disableWellKnownLookup(disable: Bool)  {try! rustCall() {
      * `GET /_matrix/client/v1/rtc/transports` endpoint (MSC4143). If the
      * homeserver doesn't implement that endpoint, this falls back to the
      * `m.rtc_foci` field of the well-known, unless well-known discovery was
-     * disabled with [`ClientBuilder::disable_well_known_lookup`] or
-     * [`Client::disable_well_known_lookup`].
+     * disabled with [`crate::ClientBuilder::disable_well_known_lookup`] or
+     * [`crate::Client::disable_well_known_lookup`].
      *
      * Returns `None` if neither source could provide transports, which is kept
      * distinct from an empty list, i.e. a homeserver that advertises no
@@ -2338,6 +2658,101 @@ open func fetchMediaPreviewConfig()async throws  -> MediaPreviewConfig?  {
 }
     
     /**
+     * Fetch the presence of a user from the homeserver.
+     */
+open func fetchPresence(userId: String)async throws  -> PresenceInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_fetch_presence(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(userId)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePresenceInfo_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Fetch the server's message retention policy configuration.
+     *
+     * Returns the server-level retention policy limits and any per-room
+     * overrides defined by the server, or `None` if the homeserver doesn't
+     * implement the endpoint.
+     *
+     * This always makes a request to the homeserver. On success, the
+     * response is stored in the client's cache and persisted in the state
+     * store, so it can be read with [`Client::retention_configuration`],
+     * even after a restart without connectivity.
+     *
+     * See
+     * [MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)
+     * for more info.
+     */
+open func fetchRetentionConfiguration()async throws  -> RetentionConfiguration?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_fetch_retention_configuration(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeRetentionConfiguration.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Get a media file's content from the cache only, without fetching it from
+     * the network.
+     *
+     * Returns `None` if it isn't cached.
+     */
+open func getCachedMediaContent(mediaSource: MediaSource)async throws  -> Data?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_get_cached_media_content(
+                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionData.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Get a media thumbnail from the cache only, without fetching it from the
+     * network.
+     *
+     * Returns `None` if it isn't cached.
+     */
+open func getCachedMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64, animated: Bool = false)async throws  -> Data?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_get_cached_media_thumbnail(
+                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterUInt64.lower(width),FfiConverterUInt64.lower(height),FfiConverterBool.lower(animated)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionData.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Get the first existing DM room with the given user, if any.
      */
 open func getDmRoom(userId: String)throws  -> Room?  {
@@ -2384,6 +2799,27 @@ open func getInviteAvatarsDisplayPolicy()async throws  -> InviteAvatars?  {
 }
     
     /**
+     * Get the room invite permission stored in the cache.
+     *
+     * A missing configuration is treated as unrestricted.
+     */
+open func getInvitePermission()async throws  -> InvitePermissionState  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_get_invite_permission(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeInvitePermissionState_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Gets the `max_upload_size` value from the homeserver, which controls the
      * max size a media upload request can have.
      */
@@ -2403,12 +2839,12 @@ open func getMaxMediaUploadSize()async throws  -> UInt64  {
         )
 }
     
-open func getMediaContent(mediaSource: MediaSource)async throws  -> Data  {
+open func getMediaContent(mediaSource: MediaSource, progressWatcher: ProgressWatcher?)async throws  -> Data  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_client_get_media_content(
-                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource)
+                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterOptionCallbackInterfaceProgressWatcher.lower(progressWatcher)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
@@ -2424,12 +2860,12 @@ open func getMediaContent(mediaSource: MediaSource)async throws  -> Data  {
      *
      * Not available on Wasm platforms, due to lack of accessible file system.
      */
-open func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Bool, tempDir: String?)async throws  -> MediaFileHandle  {
+open func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String, useCache: Bool, tempDir: String?, progressWatcher: ProgressWatcher?)async throws  -> MediaFileHandle  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_client_get_media_file(
-                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterOptionString.lower(filename),FfiConverterString.lower(mimeType),FfiConverterBool.lower(useCache),FfiConverterOptionString.lower(tempDir)
+                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterOptionString.lower(filename),FfiConverterString.lower(mimeType),FfiConverterBool.lower(useCache),FfiConverterOptionString.lower(tempDir),FfiConverterOptionCallbackInterfaceProgressWatcher.lower(progressWatcher)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_u64,
@@ -2460,18 +2896,40 @@ open func getMediaPreviewDisplayPolicy()async throws  -> MediaPreviews?  {
         )
 }
     
-open func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64)async throws  -> Data  {
+open func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64, animated: Bool = false)async throws  -> Data  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_client_get_media_thumbnail(
-                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterUInt64.lower(width),FfiConverterUInt64.lower(height)
+                        self.uniffiCloneHandle(),FfiConverterTypeMediaSource_lower(mediaSource),FfiConverterUInt64.lower(width),FfiConverterUInt64.lower(height),FfiConverterBool.lower(animated)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
             completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Gets the rooms the current user shares with `user_id`.
+     *
+     * Pass the `next_batch` of a previous result as `from` to get the next
+     * batch, or `None` for the first one.
+     */
+open func getMutualRooms(userId: String, from: String?)async throws  -> MutualRooms  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_get_mutual_rooms(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(userId),FfiConverterOptionString.lower(from)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeMutualRooms_lift,
             errorHandler: FfiConverterTypeClientError_lift
         )
 }
@@ -2625,32 +3083,6 @@ open func getStoreSizes()async throws  -> StoreSizes  {
 }
     
     /**
-     * Allows generic GET requests to be made through the SDK's internal HTTP
-     * client. This is useful when the caller's native HTTP client wouldn't
-     * have the same configuration (such as certificates, proxies, etc.) This
-     * method returns the raw bytes of the response, so that any kind of
-     * resource can be fetched including images, files, etc.
-     *
-     * Note: When an HTTP error occurs, the error response can be found in the
-     * `ClientError::Generic`'s `details` field.
-     */
-open func getUrl(url: String)async throws  -> Data  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_matrix_sdk_ffi_fn_method_client_get_url(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(url)
-                )
-            },
-            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterData.lift,
-            errorHandler: FfiConverterTypeClientError_lift
-        )
-}
-    
-    /**
      * Get the homeserver-generated preview for a URL, as OpenGraph JSON.
      *
      * # Arguments
@@ -2671,6 +3103,33 @@ open func getUrlPreview(url: String, ts: UInt64?)async throws  -> String?  {
             completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterOptionString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Whether the user has joined at least one encrypted room, spaces
+     * excluded.
+     *
+     * The local cache is consulted first, falling back to asking the
+     * homeserver directly if no encrypted room is known. If the server
+     * does not answer in `timeout_ms` milliseconds, this returns an error.
+     *
+     * Clients should treat errors as "maybe encrypted", not as "not
+     * encrypted".
+     */
+open func hasEncryptedRooms(timeout: TimeInterval)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_has_encrypted_rooms(
+                        self.uniffiCloneHandle(),FfiConverterDuration.lower(timeout)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_i8,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_i8,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
             errorHandler: FfiConverterTypeClientError_lift
         )
 }
@@ -2716,6 +3175,19 @@ open func homeserverLoginDetails()async  -> HomeserverLoginDetails  {
         )
 }
     
+    /**
+     * The [`HttpClient`] used by this client, sharing its HTTP settings,
+     * request config and concurrency limits.
+     */
+open func httpClient() -> HttpClient  {
+    return try!  FfiConverterTypeHttpClient_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_client_http_client(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func ignoreUser(userId: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -2755,8 +3227,11 @@ open func ignoredUsers()async throws  -> [String]  {
      * `GET /_matrix/client/v1/rtc/transports` endpoint (MSC4143). If the
      * homeserver doesn't implement it, the well-known `m.rtc_foci` are used as
      * a fallback, unless well-known discovery was disabled with
-     * [`ClientBuilder::disable_well_known_lookup`] or
+     * [`crate::ClientBuilder::disable_well_known_lookup`] or
      * [`Client::disable_well_known_lookup`].
+     *
+     * Both the `m.livekit` and the legacy `livekit` transport types count as
+     * LiveKit support.
      */
 open func isLivekitRtcSupported()async throws  -> Bool  {
     return
@@ -2775,13 +3250,13 @@ open func isLivekitRtcSupported()async throws  -> Bool  {
 }
     
     /**
-     * Checks if the server supports login using a QR code.
+     * Checks if the server supports the mutual rooms API.
      */
-open func isLoginWithQrCodeSupported()async throws  -> Bool  {
+open func isMutualRoomsApiSupported()async throws  -> Bool  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_matrix_sdk_ffi_fn_method_client_is_login_with_qr_code_supported(
+                uniffi_matrix_sdk_ffi_fn_method_client_is_mutual_rooms_api_supported(
                         self.uniffiCloneHandle()
                 )
             },
@@ -2820,6 +3295,25 @@ open func isReportRoomApiSupported()async throws  -> Bool  {
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_client_is_report_room_api_supported(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_i8,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_i8,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Checks if the server supports the report user API.
+     */
+open func isReportUserApiSupported()async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_is_report_user_api_supported(
                         self.uniffiCloneHandle()
                 )
             },
@@ -3112,7 +3606,7 @@ open func logout()async throws   {
      * all events in a room including those inside threads.
      *
      * This is useful to mitigate backend led wrong iOS app badges and work
-     * around https://github.com/element-hq/element-x-ios/issues/3151
+     * around <https://github.com/element-hq/element-x-ios/issues/3151>
      */
 open func markAllRoomsAsRead()async throws   {
     return
@@ -3244,6 +3738,28 @@ open func observeRoomAccountDataEvent(roomId: String, eventType: RoomAccountData
 }
     
     /**
+     * Subscribe to the total unread notification count of this [`Client`].
+     *
+     * The listener is called at most once every `min_interval` when new
+     * [`RoomInfoNotableUpdate`] are received. This interval mode is to avoid
+     * calculating hundreds of new values in a very small amount of time.
+     *
+     * An initial value will be reported as soon as the subscription starts.
+     *
+     * Use the returned [`TaskHandle`] to cancel the subscription.
+     */
+open func observeTotalUnreadNotifications(listener: TotalUnreadNotificationsListener, minInterval: TimeInterval) -> TaskHandle  {
+    return try!  FfiConverterTypeTaskHandle_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_client_observe_total_unread_notifications(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceTotalUnreadNotificationsListener_lower(listener),
+        FfiConverterDuration.lower(minInterval),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Perform database optimizations if any are available, i.e. vacuuming in
      * SQLite.
      */
@@ -3356,6 +3872,22 @@ open func removeAvatar()async throws   {
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_client_remove_avatar(
                         self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+open func reportUser(userId: String, reason: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_report_user(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(userId),FfiConverterString.lower(reason)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
@@ -3518,6 +4050,37 @@ open func resume()async throws   {
 }
     
     /**
+     * Get the server's message retention policy configuration, from the cache
+     * if possible.
+     *
+     * If the cached value is missing or older than 6 hours, it is re-fetched
+     * from the homeserver with [`Client::fetch_retention_configuration`]. If
+     * that request fails (e.g. because there is no connectivity) and a stale
+     * value is cached, the stale value is returned instead. The only
+     * exception is when the homeserver doesn't implement the endpoint, in
+     * which case `None` is always returned.
+     *
+     * See
+     * [MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)
+     * for more info.
+     */
+open func retentionConfiguration()async throws  -> RetentionConfiguration?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_retention_configuration(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeRetentionConfiguration.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Checks if a room alias exists in the current homeserver.
      */
 open func roomAliasExists(roomAlias: String)async throws  -> Bool  {
@@ -3552,6 +4115,74 @@ open func rooms() -> [Room]  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Hand the delayed leave event of a MatrixRTC session over to the
+     * homeserver, through its `/rtc/livekit/delegate_delayed_leave` endpoint
+     * (MSC4195).
+     *
+     * # Arguments
+     *
+     * * `url` - The WebSocket URL of the LiveKit SFU that the user has
+     * connected to.
+     * * `room_id` - The room where the `m.rtc.member` event is present.
+     * * `slot_id` - The slot ID from the `m.rtc.member` event.
+     * * `member_id` - The `member.id` property of the `m.rtc.member` event.
+     * * `delay_id` - The ID of the delayed `m.rtc.member` leave event to
+     * delegate.
+     *
+     * Homeservers that don't implement the endpoint respond with an
+     * `M_UNRECOGNIZED` error.
+     */
+open func rtcLivekitDelegateDelayedLeave(url: String, roomId: String, slotId: String, memberId: String, delayId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_rtc_livekit_delegate_delayed_leave(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(url),FfiConverterString.lower(roomId),FfiConverterString.lower(slotId),FfiConverterString.lower(memberId),FfiConverterString.lower(delayId)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Obtain a JWT to authenticate with a LiveKit SFU, through the
+     * homeserver's `/rtc/livekit/get_token` endpoint (MSC4195).
+     *
+     * # Arguments
+     *
+     * * `url` - The WebSocket URL of the LiveKit SFU to obtain a token for.
+     * * `room_id` - The room where the `m.rtc.member` event is present.
+     * * `slot_id` - The slot ID from the `m.rtc.member` event.
+     * * `member_id` - The `member.id` property of the user's own
+     * `m.rtc.member` event.
+     * * `server_name` - The server name of the sender of the `m.rtc.member`
+     * event that advertised the SFU. If `None`, the homeserver uses its own
+     * server name.
+     *
+     * Homeservers that don't implement the endpoint respond with an
+     * `M_UNRECOGNIZED` error.
+     */
+open func rtcLivekitGetToken(url: String, roomId: String, slotId: String, memberId: String, serverName: String?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_rtc_livekit_get_token(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(url),FfiConverterString.lower(roomId),FfiConverterString.lower(slotId),FfiConverterString.lower(memberId),FfiConverterOptionString.lower(serverName)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
 }
     
     /**
@@ -3788,6 +4419,25 @@ open func setInviteAvatarsDisplayPolicy(policy: InviteAvatars)async throws   {
 }
     
     /**
+     * Set the room invite permission for this account.
+     */
+open func setInvitePermission(action: InvitePermissionAction)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_set_invite_permission(
+                        self.uniffiCloneHandle(),FfiConverterTypeInvitePermissionAction_lower(action)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Set the media previews timeline display policy
      */
 open func setMediaPreviewDisplayPolicy(policy: MediaPreviews)async throws   {
@@ -4004,6 +4654,25 @@ open func subscribeToIgnoredUsers(listener: IgnoredUsersListener) -> TaskHandle 
         FfiConverterCallbackInterfaceIgnoredUsersListener_lower(listener),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Subscribe to changes in the room invite permission configuration.
+     */
+open func subscribeToInvitePermission(listener: InvitePermissionListener)async throws  -> TaskHandle  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_subscribe_to_invite_permission(
+                        self.uniffiCloneHandle(),FfiConverterCallbackInterfaceInvitePermissionListener_lower(listener)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_u64,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_u64,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeTaskHandle_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
 }
     
     /**
@@ -4251,6 +4920,40 @@ open func unignoreUser(userId: String)async throws   {
         )
 }
     
+    /**
+     * Cancel, restart or immediately send a previously scheduled delayed
+     * event ([MSC4140]).
+     *
+     * # Arguments
+     *
+     * * `delay_id` - The identifier returned by [`Room::send_delayed_event`]
+     * or [`Room::send_delayed_state_event`].
+     *
+     * * `action` - What should happen to the delayed event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [`Room::send_delayed_event`]: crate::room::Room::send_delayed_event
+     * [`Room::send_delayed_state_event`]: crate::room::Room::send_delayed_state_event
+     */
+open func updateDelayedEvent(delayId: String, action: DelayedEventUpdateAction, requestConfigOverride: RequestConfigOverride? = nil)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_update_delayed_event(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(delayId),FfiConverterTypeDelayedEventUpdateAction_lower(action),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
 open func uploadAvatar(mimeType: String, data: Data)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -4326,8 +5029,7 @@ open func urlForCombinedOauth(oauthConfiguration: OAuthConfiguration, deviceId: 
      * by the spec as external providers all have their own way to handle the
      * hint. However, it should be noted that when providing a user ID as a
      * hint for MAS (with no upstream provider), then the format to use is
-     * defined by [MSC4198]:
-     * https://github.com/matrix-org/matrix-spec-proposals/pull/4198
+     * defined by [MSC4198].
      *
      * - `device_id` - The unique ID that will be associated with the session.
      * If not set, a random one will be generated. It can be an existing
@@ -4340,6 +5042,8 @@ open func urlForCombinedOauth(oauthConfiguration: OAuthConfiguration, deviceId: 
      * and the device ID according to the
      * [specification](https://spec.matrix.org/v1.15/client-server-api/#allocated-scope-tokens)
      * are always requested.
+     *
+     * [MSC4198]: https://github.com/matrix-org/matrix-spec-proposals/pull/4198
      */
 open func urlForOauth(oauthConfiguration: OAuthConfiguration, prompt: OAuthPrompt?, loginHint: String?, deviceId: String?, additionalScopes: [String]?)async throws  -> OAuthAuthorizationData  {
     return
@@ -4376,6 +5080,31 @@ open func userIdServerName()throws  -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Checks if this client can grant a login to a new client by
+     * generating a QR code.
+     *
+     * This is only meant for an existing client that is logged in,
+     * despite its name. It is equivalent to checking whether
+     * [`Client::check_qr_grant_login_support()`] returns
+     * `QrCodeLoginSupport::ScanAndGenerate`.
+     */
+open func isLoginWithQrCodeSupported()async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_is_login_with_qr_code_supported(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_i8,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_i8,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
 }
     
     /**
@@ -4423,8 +5152,9 @@ open func getRecentEmojis()async throws  -> [RecentEmoji]  {
      *
      * The search service aggregates results of different kinds (currently only
      * messages) into a single reactive, paginated list of typed
-     * [`SearchResult`]s. Call [`SearchService::set_query`] to start or update
-     * the search, then [`SearchService::paginate`] to load more results.
+     * [`SearchServiceResult`]s. Call [`SearchService::set_query`] to start or
+     * update the search, then [`SearchService::paginate`] to load more
+     * results.
      */
 open func searchService() -> SearchService  {
     return try!  FfiConverterTypeSearchService_lift(try! rustCall() {
@@ -4487,8 +5217,6 @@ public func FfiConverterTypeClient_lower(_ value: Client) -> UInt64 {
 
 public protocol ClientBuilderProtocol: AnyObject, Sendable {
     
-    func addRootCertificates(certificates: [Data])  -> ClientBuilder
-    
     /**
      * Automatically create a backup version if no backup exists.
      */
@@ -4514,15 +5242,6 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
     func decryptionSettings(decryptionSettings: DecryptionSettings)  -> ClientBuilder
     
     func disableAutomaticTokenRefresh()  -> ClientBuilder
-    
-    /**
-     * Don't trust any system root certificates, only trust the certificates
-     * provided through
-     * [`add_root_certificates`][ClientBuilder::add_root_certificates].
-     */
-    func disableBuiltInRootCertificates()  -> ClientBuilder
-    
-    func disableSslVerification()  -> ClientBuilder
     
     /**
      * Disable all the `.well-known/matrix/client` lookups, both the one
@@ -4578,11 +5297,16 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
     func homeserverUrl(url: String)  -> ClientBuilder
     
     /**
+     * Configure the HTTP client: proxy, user agent, TLS settings and extra
+     * root certificates. Timeouts are set with
+     * [`ClientBuilder::request_config`].
+     */
+    func httpSettings(settings: HttpSettings)  -> ClientBuilder
+    
+    /**
      * Use in-memory session storage.
      */
     func inMemoryStore()  -> ClientBuilder
-    
-    func proxy(url: String)  -> ClientBuilder
     
     /**
      * Add a default request config to this client.
@@ -4615,7 +5339,7 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
      *
      * When building a client for restoration, prefer to use
      * [`Self::homeserver_url`] as the restoration will pick up the user ID
-     * from the [`Session`], and using this will result in a needless request
+     * from the session, and using this will result in a needless request
      * to re-discover the homeserver.
      *
      * The following methods are mutually exclusive: [`Self::homeserver_url`],
@@ -4672,7 +5396,10 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
      * notification process for example.
      *
      * It disables the Event Cache and the Latest Events, see
-     * [`matrix_sdk::ClientBuilder::with_event_cache`].
+     * [`matrix_sdk::ClientBuilder::with_event_cache`]. With a SQLite store,
+     * it also stops existing databases from being converted to incremental
+     * auto-vacuum, see
+     * `matrix_sdk_sqlite::SqliteStoreConfig::convert_to_incremental_auto_vacuum`.
      */
     func systemIsMemoryConstrained()  -> ClientBuilder
     
@@ -4681,8 +5408,6 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
      * experimental support for MSC4306 (threads subscriptions) or not.
      */
     func threadsEnabled(enabled: Bool, threadSubscriptions: Bool)  -> ClientBuilder
-    
-    func userAgent(userAgent: String)  -> ClientBuilder
     
     /**
      * Set up the search index store for this client, which is used to store
@@ -4760,16 +5485,6 @@ public convenience init() {
 
     
 
-    
-open func addRootCertificates(certificates: [Data]) -> ClientBuilder  {
-    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_add_root_certificates(
-            self.uniffiCloneHandle(),
-        FfiConverterSequenceData.lower(certificates),uniffiCallStatus
-    )
-})
-}
     
     /**
      * Automatically create a backup version if no backup exists.
@@ -4853,29 +5568,6 @@ open func disableAutomaticTokenRefresh() -> ClientBuilder  {
     return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_matrix_sdk_ffi_fn_method_clientbuilder_disable_automatic_token_refresh(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Don't trust any system root certificates, only trust the certificates
-     * provided through
-     * [`add_root_certificates`][ClientBuilder::add_root_certificates].
-     */
-open func disableBuiltInRootCertificates() -> ClientBuilder  {
-    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_disable_built_in_root_certificates(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func disableSslVerification() -> ClientBuilder  {
-    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_disable_ssl_verification(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -4975,6 +5667,21 @@ open func homeserverUrl(url: String) -> ClientBuilder  {
 }
     
     /**
+     * Configure the HTTP client: proxy, user agent, TLS settings and extra
+     * root certificates. Timeouts are set with
+     * [`ClientBuilder::request_config`].
+     */
+open func httpSettings(settings: HttpSettings) -> ClientBuilder  {
+    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_http_settings(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeHttpSettings_lower(settings),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Use in-memory session storage.
      */
 open func inMemoryStore() -> ClientBuilder  {
@@ -4982,16 +5689,6 @@ open func inMemoryStore() -> ClientBuilder  {
         uniffiCallStatus in
     uniffi_matrix_sdk_ffi_fn_method_clientbuilder_in_memory_store(
             self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-open func proxy(url: String) -> ClientBuilder  {
-    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_proxy(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(url),uniffiCallStatus
     )
 })
 }
@@ -5051,7 +5748,7 @@ open func serverName(serverName: String) -> ClientBuilder  {
      *
      * When building a client for restoration, prefer to use
      * [`Self::homeserver_url`] as the restoration will pick up the user ID
-     * from the [`Session`], and using this will result in a needless request
+     * from the session, and using this will result in a needless request
      * to re-discover the homeserver.
      *
      * The following methods are mutually exclusive: [`Self::homeserver_url`],
@@ -5157,7 +5854,10 @@ open func sqliteStore(config: SqliteStoreBuilder) -> ClientBuilder  {
      * notification process for example.
      *
      * It disables the Event Cache and the Latest Events, see
-     * [`matrix_sdk::ClientBuilder::with_event_cache`].
+     * [`matrix_sdk::ClientBuilder::with_event_cache`]. With a SQLite store,
+     * it also stops existing databases from being converted to incremental
+     * auto-vacuum, see
+     * `matrix_sdk_sqlite::SqliteStoreConfig::convert_to_incremental_auto_vacuum`.
      */
 open func systemIsMemoryConstrained() -> ClientBuilder  {
     return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
@@ -5179,16 +5879,6 @@ open func threadsEnabled(enabled: Bool, threadSubscriptions: Bool) -> ClientBuil
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(enabled),
         FfiConverterBool.lower(threadSubscriptions),uniffiCallStatus
-    )
-})
-}
-    
-open func userAgent(userAgent: String) -> ClientBuilder  {
-    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_user_agent(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(userAgent),uniffiCallStatus
     )
 })
 }
@@ -5595,11 +6285,12 @@ public protocol EncryptionProtocol: AnyObject, Sendable {
     func backupStateListener(listener: BackupStateListener)  -> TaskHandle
     
     /**
-     * Build a fresh dehydrated device, encrypt it with the supplied pickle
-     * key, and upload it to the homeserver. Returns the new device ID.
+     * Build a fresh dehydrated device, encrypt it with the supplied
+     * dehydration key, and upload it to the homeserver. Returns the new device
+     * ID.
      *
-     * The pickle key is a 32-byte secret, base64 encoded. Callers are
-     * responsible for storing the pickle key safely (typically in Secret
+     * The dehydration key is a 32-byte secret, base64 encoded. Callers are
+     * responsible for storing the dehydration key safely (typically in Secret
      * Storage via [`Encryption::start_dehydrated_devices`]).
      */
     func createDehydratedDevice(displayName: String?, pickleKey: String) async throws  -> String
@@ -5633,16 +6324,36 @@ public protocol EncryptionProtocol: AnyObject, Sendable {
     
     func enableBackups() async throws 
     
-    func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?, progressListener: EnableRecoveryProgressListener) async throws  -> String
+    /**
+     * Enable recovery on the account.
+     *
+     * # Arguments
+     *
+     * - `wait_for_backups_to_upload` - Should the enabling of the recovery
+     * also wait for _all_ room keys to be uploaded to the server-side key
+     * backup?
+     * - `key` - The key to use to encrypt secret storage.  If `None`, a new
+     * key will be randomly generated.  A key can be generated from a
+     * passphrase by using [`SecretStorageKey::new_from_passphrase`].
+     * - `progress_listener` - A listener to track the progress of enabling
+     * recovery.
+     *
+     * Returns the base58-representation of the secret storage key.
+     */
+    func enableRecovery(waitForBackupsToUpload: Bool, key: SecretStorageKey?, progressListener: EnableRecoveryProgressListener) async throws  -> String
+    
+    func exportRoomKeys(path: String, passphrase: String) async throws 
     
     /**
-     * Does the user have other devices that the current device can verify
-     * against?
+     * Does the user have devices, other than the current one, that the
+     * current device can verify against?
      *
-     * The device must be signed by the user's cross-signing key, must have an
-     * identity, and must not be a dehydrated device.
+     * The device must be signed by the user's cross-signing key, must support
+     * Olm (have a Curve25519 key), and must not be a dehydrated device.
      */
     func hasDevicesToVerifyAgainst() async throws  -> Bool
+    
+    func importRoomKeys(path: String, passphrase: String) async throws  -> RoomKeyImportSummary
     
     /**
      * This method will import all the private cross-signing keys and the
@@ -5709,8 +6420,9 @@ public protocol EncryptionProtocol: AnyObject, Sendable {
     func resetRecoveryKey() async throws  -> String
     
     /**
-     * Start using dehydrated devices for this client, resolving the pickle key
-     * through Secret Storage and scheduling weekly rotation.
+     * Start using dehydrated devices for this client, resolving the
+     * dehydration key through Secret Storage and scheduling weekly
+     * rotation.
      *
      * The Rust-side copy of the recovery key is zeroized after Secret Storage
      * has been unlocked; the caller keeps responsibility for the string it
@@ -5861,11 +6573,12 @@ open func backupStateListener(listener: BackupStateListener) -> TaskHandle  {
 }
     
     /**
-     * Build a fresh dehydrated device, encrypt it with the supplied pickle
-     * key, and upload it to the homeserver. Returns the new device ID.
+     * Build a fresh dehydrated device, encrypt it with the supplied
+     * dehydration key, and upload it to the homeserver. Returns the new device
+     * ID.
      *
-     * The pickle key is a 32-byte secret, base64 encoded. Callers are
-     * responsible for storing the pickle key safely (typically in Secret
+     * The dehydration key is a 32-byte secret, base64 encoded. Callers are
+     * responsible for storing the dehydration key safely (typically in Secret
      * Storage via [`Encryption::start_dehydrated_devices`]).
      */
 open func createDehydratedDevice(displayName: String?, pickleKey: String)async throws  -> String  {
@@ -5993,12 +6706,28 @@ open func enableBackups()async throws   {
         )
 }
     
-open func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?, progressListener: EnableRecoveryProgressListener)async throws  -> String  {
+    /**
+     * Enable recovery on the account.
+     *
+     * # Arguments
+     *
+     * - `wait_for_backups_to_upload` - Should the enabling of the recovery
+     * also wait for _all_ room keys to be uploaded to the server-side key
+     * backup?
+     * - `key` - The key to use to encrypt secret storage.  If `None`, a new
+     * key will be randomly generated.  A key can be generated from a
+     * passphrase by using [`SecretStorageKey::new_from_passphrase`].
+     * - `progress_listener` - A listener to track the progress of enabling
+     * recovery.
+     *
+     * Returns the base58-representation of the secret storage key.
+     */
+open func enableRecovery(waitForBackupsToUpload: Bool, key: SecretStorageKey?, progressListener: EnableRecoveryProgressListener)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_encryption_enable_recovery(
-                        self.uniffiCloneHandle(),FfiConverterBool.lower(waitForBackupsToUpload),FfiConverterOptionString.lower(passphrase),FfiConverterCallbackInterfaceEnableRecoveryProgressListener_lower(progressListener)
+                        self.uniffiCloneHandle(),FfiConverterBool.lower(waitForBackupsToUpload),FfiConverterOptionTypeSecretStorageKey.lower(key),FfiConverterCallbackInterfaceEnableRecoveryProgressListener_lower(progressListener)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
@@ -6009,12 +6738,28 @@ open func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?, prog
         )
 }
     
+open func exportRoomKeys(path: String, passphrase: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_encryption_export_room_keys(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterString.lower(passphrase)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
     /**
-     * Does the user have other devices that the current device can verify
-     * against?
+     * Does the user have devices, other than the current one, that the
+     * current device can verify against?
      *
-     * The device must be signed by the user's cross-signing key, must have an
-     * identity, and must not be a dehydrated device.
+     * The device must be signed by the user's cross-signing key, must support
+     * Olm (have a Curve25519 key), and must not be a dehydrated device.
      */
 open func hasDevicesToVerifyAgainst()async throws  -> Bool  {
     return
@@ -6029,6 +6774,22 @@ open func hasDevicesToVerifyAgainst()async throws  -> Bool  {
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_i8,
             liftFunc: FfiConverterBool.lift,
             errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+open func importRoomKeys(path: String, passphrase: String)async throws  -> RoomKeyImportSummary  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_encryption_import_room_keys(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(path),FfiConverterString.lower(passphrase)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRoomKeyImportSummary_lift,
+            errorHandler: FfiConverterTypeRoomKeyImportError_lift
         )
 }
     
@@ -6238,8 +6999,9 @@ open func resetRecoveryKey()async throws  -> String  {
 }
     
     /**
-     * Start using dehydrated devices for this client, resolving the pickle key
-     * through Secret Storage and scheduling weekly rotation.
+     * Start using dehydrated devices for this client, resolving the
+     * dehydration key through Secret Storage and scheduling weekly
+     * rotation.
      *
      * The Rust-side copy of the recovery key is zeroized after Secret Storage
      * has been unlocked; the caller keeps responsibility for the string it
@@ -7289,6 +8051,279 @@ public func FfiConverterTypeHomeserverLoginDetails_lift(_ handle: UInt64) throws
 #endif
 public func FfiConverterTypeHomeserverLoginDetails_lower(_ value: HomeserverLoginDetails) -> UInt64 {
     return FfiConverterTypeHomeserverLoginDetails.lower(value)
+}
+
+
+
+
+
+
+public protocol HttpCertificateProtocol: AnyObject, Sendable {
+    
+}
+open class HttpCertificate: HttpCertificateProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_httpcertificate(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_httpcertificate(handle, $0) }
+    }
+
+    
+public static func fromBytes(bytes: Data)throws  -> HttpCertificate  {
+    return try  FfiConverterTypeHttpCertificate_lift(try rustCallWithError(FfiConverterTypeHttpClientError_lift) {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_constructor_httpcertificate_from_bytes(
+        FfiConverterData.lower(bytes),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHttpCertificate: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = HttpCertificate
+
+    public static func lift(_ handle: UInt64) throws -> HttpCertificate {
+        return HttpCertificate(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: HttpCertificate) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HttpCertificate {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: HttpCertificate, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpCertificate_lift(_ handle: UInt64) throws -> HttpCertificate {
+    return try FfiConverterTypeHttpCertificate.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpCertificate_lower(_ value: HttpCertificate) -> UInt64 {
+    return FfiConverterTypeHttpCertificate.lower(value)
+}
+
+
+
+
+
+
+/**
+ * A standalone HTTP client, configured with the same [`HttpSettings`] and
+ * [`RequestConfig`] as the ones used by a `Client`, including its retry
+ * behaviour, certificates, user-agent, etc.
+ */
+public protocol HttpClientProtocol: AnyObject, Sendable {
+    
+    /**
+     * Send a `GET` request to `url` and return the raw bytes of the
+     * response.
+     *
+     * Note: When an HTTP error occurs, the error response can be found in the
+     * `HttpClientError::GetUrl`'s `details` field.
+     */
+    func getUrl(url: String) async throws  -> Data
+    
+}
+/**
+ * A standalone HTTP client, configured with the same [`HttpSettings`] and
+ * [`RequestConfig`] as the ones used by a `Client`, including its retry
+ * behaviour, certificates, user-agent, etc.
+ */
+open class HttpClient: HttpClientProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_httpclient(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_httpclient(handle, $0) }
+    }
+
+    
+public static func fromSettings(httpSettings: HttpSettings, requestConfig: RequestConfig)throws  -> HttpClient  {
+    return try  FfiConverterTypeHttpClient_lift(try rustCallWithError(FfiConverterTypeHttpClientError_lift) {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_constructor_httpclient_from_settings(
+        FfiConverterTypeHttpSettings_lower(httpSettings),
+        FfiConverterTypeRequestConfig_lower(requestConfig),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+    /**
+     * Send a `GET` request to `url` and return the raw bytes of the
+     * response.
+     *
+     * Note: When an HTTP error occurs, the error response can be found in the
+     * `HttpClientError::GetUrl`'s `details` field.
+     */
+open func getUrl(url: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_httpclient_get_url(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(url)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeHttpClientError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHttpClient: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = HttpClient
+
+    public static func lift(_ handle: UInt64) throws -> HttpClient {
+        return HttpClient(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: HttpClient) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HttpClient {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: HttpClient, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpClient_lift(_ handle: UInt64) throws -> HttpClient {
+    return try FfiConverterTypeHttpClient.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpClient_lower(_ value: HttpClient) -> UInt64 {
+    return FfiConverterTypeHttpClient.lower(value)
 }
 
 
@@ -11429,6 +12464,18 @@ public protocol RoomProtocol: AnyObject, Sendable {
      */
     func markAsRead(receiptType: ReceiptType) async throws 
     
+    /**
+     * Get a `matrix:` URI permalink to an event in this room.
+     */
+    func matrixEventPermalink(eventId: String) async throws  -> String
+    
+    /**
+     * Get a `matrix:` URI permalink to this room.
+     *
+     * If `join` is true, the URI will contain the `action=join` parameter.
+     */
+    func matrixPermalink(join: Bool) async throws  -> String
+    
     func matrixToEventPermalink(eventId: String) async throws  -> String
     
     func matrixToPermalink() async throws  -> String
@@ -11452,6 +12499,13 @@ public protocol RoomProtocol: AnyObject, Sendable {
     func memberWithSenderInfo(userId: String) async throws  -> RoomMemberWithSenderInfo
     
     func members() async throws  -> RoomMembersIterator
+    
+    /**
+     * Gets the members for this room, like [`Room::members`], but also fetches
+     * any missing global profiles for those members in the background (when
+     * supported by the server).
+     */
+    func membersFetchingGlobalProfiles() async throws  -> RoomMembersIterator
     
     func membersNoSync() async throws  -> RoomMembersIterator
     
@@ -11577,9 +12631,12 @@ public protocol RoomProtocol: AnyObject, Sendable {
      *
      * * `content` - The content of the event to send encoded as JSON string.
      *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
      * Returns the event ID of the newly sent event.
      */
-    func sendRaw(eventType: String, content: String) async throws  -> String
+    func sendRaw(eventType: String, content: String, requestConfigOverride: RequestConfigOverride?) async throws  -> String
     
     /**
      * Send a single receipt of the given type for the given event, optionally
@@ -11589,7 +12646,8 @@ public protocol RoomProtocol: AnyObject, Sendable {
      * [`Timeline`] they belong to, e.g. marking a thread as read from its root
      * and latest event ids. Note that this won't check whether sending the
      * receipt is necessary or valid (i.e. it can move a receipt backwards);
-     * prefer [`Timeline::send_single_receipt`] when a timeline is available.
+     * prefer [`crate::Timeline::send_read_receipt`] when a timeline is
+     * available.
      */
     func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String) async throws 
     
@@ -11606,9 +12664,12 @@ public protocol RoomProtocol: AnyObject, Sendable {
      *
      * - `content` - The content of the state event encoded as a JSON string.
      *
+     * - `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
      * Returns the event ID of the newly created state event.
      */
-    func sendStateEventRaw(eventType: String, stateKey: String, content: String) async throws  -> String
+    func sendStateEventRaw(eventType: String, stateKey: String, content: String, requestConfigOverride: RequestConfigOverride?) async throws  -> String
     
     func setIsFavourite(isFavourite: Bool, tagOrder: Double?) async throws 
     
@@ -11681,6 +12742,20 @@ public protocol RoomProtocol: AnyObject, Sendable {
      */
     func subscribeToCallDeclineEvents(rtcNotificationEventId: String, listener: CallDeclineListener) throws  -> TaskHandle
     
+    /**
+     * Subscribe to changes of the effective message retention policy of this
+     * room ([MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)).
+     *
+     * The listener is first called with the current effective retention
+     * policy, then whenever it changes, either because the cached homeserver
+     * retention configuration was updated or because the room's
+     * `m.room.retention` state event changed.
+     *
+     * This never makes a request to the homeserver. The policy is `None` while
+     * the homeserver's retention configuration was never fetched.
+     */
+    func subscribeToEffectiveRetention(listener: EffectiveRetentionListener)  -> TaskHandle
+    
     func subscribeToIdentityStatusChanges(listener: IdentityStatusChangeListener) async throws  -> TaskHandle
     
     /**
@@ -11691,6 +12766,29 @@ public protocol RoomProtocol: AnyObject, Sendable {
      * subscribing, along with a [`TaskHandle`] to cancel the subscription.
      */
     func subscribeToKnockRequests(listener: KnockRequestsListener) async throws  -> TaskHandle
+    
+    /**
+     * Subscribe to the updates of this room's members.
+     *
+     * The listener is called whenever something happened that may change the
+     * members returned by [`Room::members_no_sync`]:
+     *
+     * - an `m.room.member` state event is received in a sync response,
+     * - an `m.room.power_levels` state event is received in a sync response,
+     * as it changes the members' power levels and roles,
+     * - the global profile of one of the members changes,
+     * - the whole list of members is reloaded from the homeserver.
+     *
+     * The listener carries no payload: the members should be reloaded with
+     * [`Room::members_no_sync`] when it is called. A reload may find that
+     * nothing changed.
+     *
+     * This is a simple substitution for the lack of a reactive room members
+     * API.
+     *
+     * Use the returned [`TaskHandle`] to cancel the subscription.
+     */
+    func subscribeToMembersUpdates(listener: RoomMembersUpdatesListener)  -> TaskHandle
     
     func subscribeToRoomInfoUpdates(listener: RoomInfoListener)  -> TaskHandle
     
@@ -11820,6 +12918,110 @@ public protocol RoomProtocol: AnyObject, Sendable {
     func withdrawVerificationAndResend(userIds: [String], sendHandle: SendHandle) async throws 
     
     /**
+     * Send a delayed message-like event to the room ([MSC4140]).
+     *
+     * The homeserver holds on to the event and only distributes it to the room
+     * once `delay_ms` has elapsed, unless the delayed event is updated
+     * beforehand with [`Client::update_delayed_event`].
+     *
+     * If the room is encrypted, the content is encrypted when the event is
+     * scheduled, like [`Room::send_raw`] does. A member joining the room
+     * before the delay elapses won't be able to decrypt it.
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the event to send.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [`Client::update_delayed_event`]: crate::client::Client::update_delayed_event
+     */
+    func sendDelayedEvent(eventType: String, content: String, delayMs: UInt64, requestConfigOverride: RequestConfigOverride?) async throws  -> String
+    
+    /**
+     * Send a delayed state event to the room ([MSC4140]).
+     *
+     * See [`Room::send_delayed_event`] for the semantics of delayed events.
+     * Unlike message-like events, state events can't be sticky.
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the state event to send.
+     *
+     * * `state_key` - A unique key which defines the overwriting semantics for
+     * this piece of room state. This is often an empty string.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     */
+    func sendDelayedStateEvent(eventType: String, stateKey: String, content: String, delayMs: UInt64, requestConfigOverride: RequestConfigOverride?) async throws  -> String
+    
+    /**
+     * Send a delayed message-like event to the room ([MSC4140]) that becomes
+     * sticky ([MSC4354]) once the homeserver sends it.
+     *
+     * See [`Room::send_delayed_event`] for the semantics of delayed events.
+     *
+     * Note that if the homeserver doesn't support sticky events, it will
+     * ignore the duration and send the event unsticky. Server support can be
+     * checked with [`Client::is_sticky_events_supported`].
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the event to send.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `sticky_duration_ms` - How long the event stays sticky for once it is
+     * sent, in milliseconds, clamped to one hour.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [MSC4354]: https://github.com/matrix-org/matrix-spec-proposals/pull/4354
+     * [`Client::is_sticky_events_supported`]: crate::client::Client::is_sticky_events_supported
+     */
+    func sendStickyDelayedEvent(eventType: String, content: String, delayMs: UInt64, stickyDurationMs: UInt64, requestConfigOverride: RequestConfigOverride?) async throws  -> String
+    
+    /**
+     * Get the image packs that can be used in this room.
+     *
+     * The packs the user enabled globally come first, then the packs defined
+     * in this room, then the packs of the joined spaces it belongs to.
+     */
+    func availableImagePacks(spaceService: SpaceService) async throws  -> [ImagePack]
+    
+    /**
+     * Get all the image packs defined in this room, including the ones
+     * without images, to manage them. They are sorted by state key.
+     */
+    func roomImagePacks() async throws  -> [ImagePack]
+    
+    /**
      * Subscribe to the message-like events of the given type in this room.
      *
      * The listener is called with every event of that type that a sync brings
@@ -11852,6 +13054,8 @@ public protocol RoomProtocol: AnyObject, Sendable {
      * - `content` - The content of the event to send encoded as JSON string.
      * - `duration_ms` - How long the event stays sticky for, in milliseconds,
      * clamped to one hour.
+     * - `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
      *
      * # Returns
      *
@@ -11859,7 +13063,7 @@ public protocol RoomProtocol: AnyObject, Sendable {
      *
      * [`Client::is_sticky_events_supported`]: crate::client::Client::is_sticky_events_supported
      */
-    func sendStickyRaw(eventType: String, content: String, durationMs: UInt64) async throws  -> String
+    func sendStickyRaw(eventType: String, content: String, durationMs: UInt64, requestConfigOverride: RequestConfigOverride?) async throws  -> String
     
     /**
      * The sticky events that are currently live in this room.
@@ -12810,6 +14014,46 @@ open func markAsRead(receiptType: ReceiptType)async throws   {
         )
 }
     
+    /**
+     * Get a `matrix:` URI permalink to an event in this room.
+     */
+open func matrixEventPermalink(eventId: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_matrix_event_permalink(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventId)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Get a `matrix:` URI permalink to this room.
+     *
+     * If `join` is true, the URI will contain the `action=join` parameter.
+     */
+open func matrixPermalink(join: Bool)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_matrix_permalink(
+                        self.uniffiCloneHandle(),FfiConverterBool.lower(join)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
 open func matrixToEventPermalink(eventId: String)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
@@ -12921,6 +14165,27 @@ open func members()async throws  -> RoomMembersIterator  {
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_room_members(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_u64,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_u64,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeRoomMembersIterator_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Gets the members for this room, like [`Room::members`], but also fetches
+     * any missing global profiles for those members in the background (when
+     * supported by the server).
+     */
+open func membersFetchingGlobalProfiles()async throws  -> RoomMembersIterator  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_members_fetching_global_profiles(
                         self.uniffiCloneHandle()
                 )
             },
@@ -13252,14 +14517,17 @@ open func sendLiveLocation(geoUri: String)async throws   {
      *
      * * `content` - The content of the event to send encoded as JSON string.
      *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
      * Returns the event ID of the newly sent event.
      */
-open func sendRaw(eventType: String, content: String)async throws  -> String  {
+open func sendRaw(eventType: String, content: String, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_room_send_raw(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
@@ -13278,7 +14546,8 @@ open func sendRaw(eventType: String, content: String)async throws  -> String  {
      * [`Timeline`] they belong to, e.g. marking a thread as read from its root
      * and latest event ids. Note that this won't check whether sending the
      * receipt is necessary or valid (i.e. it can move a receipt backwards);
-     * prefer [`Timeline::send_single_receipt`] when a timeline is available.
+     * prefer [`crate::Timeline::send_read_receipt`] when a timeline is
+     * available.
      */
 open func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eventId: String)async throws   {
     return
@@ -13309,14 +14578,17 @@ open func sendSingleReceipt(receiptType: ReceiptType, thread: ReceiptThread, eve
      *
      * - `content` - The content of the state event encoded as a JSON string.
      *
+     * - `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
      * Returns the event ID of the newly created state event.
      */
-open func sendStateEventRaw(eventType: String, stateKey: String, content: String)async throws  -> String  {
+open func sendStateEventRaw(eventType: String, stateKey: String, content: String, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_room_send_state_event_raw(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(stateKey),FfiConverterString.lower(content)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(stateKey),FfiConverterString.lower(content),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
@@ -13547,6 +14819,28 @@ open func subscribeToCallDeclineEvents(rtcNotificationEventId: String, listener:
 })
 }
     
+    /**
+     * Subscribe to changes of the effective message retention policy of this
+     * room ([MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)).
+     *
+     * The listener is first called with the current effective retention
+     * policy, then whenever it changes, either because the cached homeserver
+     * retention configuration was updated or because the room's
+     * `m.room.retention` state event changed.
+     *
+     * This never makes a request to the homeserver. The policy is `None` while
+     * the homeserver's retention configuration was never fetched.
+     */
+open func subscribeToEffectiveRetention(listener: EffectiveRetentionListener) -> TaskHandle  {
+    return try!  FfiConverterTypeTaskHandle_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_room_subscribe_to_effective_retention(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceEffectiveRetentionListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
 open func subscribeToIdentityStatusChanges(listener: IdentityStatusChangeListener)async throws  -> TaskHandle  {
     return
         try  await uniffiRustCallAsync(
@@ -13584,6 +14878,37 @@ open func subscribeToKnockRequests(listener: KnockRequestsListener)async throws 
             liftFunc: FfiConverterTypeTaskHandle_lift,
             errorHandler: FfiConverterTypeClientError_lift
         )
+}
+    
+    /**
+     * Subscribe to the updates of this room's members.
+     *
+     * The listener is called whenever something happened that may change the
+     * members returned by [`Room::members_no_sync`]:
+     *
+     * - an `m.room.member` state event is received in a sync response,
+     * - an `m.room.power_levels` state event is received in a sync response,
+     * as it changes the members' power levels and roles,
+     * - the global profile of one of the members changes,
+     * - the whole list of members is reloaded from the homeserver.
+     *
+     * The listener carries no payload: the members should be reloaded with
+     * [`Room::members_no_sync`] when it is called. A reload may find that
+     * nothing changed.
+     *
+     * This is a simple substitution for the lack of a reactive room members
+     * API.
+     *
+     * Use the returned [`TaskHandle`] to cancel the subscription.
+     */
+open func subscribeToMembersUpdates(listener: RoomMembersUpdatesListener) -> TaskHandle  {
+    return try!  FfiConverterTypeTaskHandle_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_room_subscribe_to_members_updates(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceRoomMembersUpdatesListener_lower(listener),uniffiCallStatus
+    )
+})
 }
     
 open func subscribeToRoomInfoUpdates(listener: RoomInfoListener) -> TaskHandle  {
@@ -13942,6 +15267,180 @@ open func withdrawVerificationAndResend(userIds: [String], sendHandle: SendHandl
 }
     
     /**
+     * Send a delayed message-like event to the room ([MSC4140]).
+     *
+     * The homeserver holds on to the event and only distributes it to the room
+     * once `delay_ms` has elapsed, unless the delayed event is updated
+     * beforehand with [`Client::update_delayed_event`].
+     *
+     * If the room is encrypted, the content is encrypted when the event is
+     * scheduled, like [`Room::send_raw`] does. A member joining the room
+     * before the delay elapses won't be able to decrypt it.
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the event to send.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [`Client::update_delayed_event`]: crate::client::Client::update_delayed_event
+     */
+open func sendDelayedEvent(eventType: String, content: String, delayMs: UInt64, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_send_delayed_event(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content),FfiConverterUInt64.lower(delayMs),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Send a delayed state event to the room ([MSC4140]).
+     *
+     * See [`Room::send_delayed_event`] for the semantics of delayed events.
+     * Unlike message-like events, state events can't be sticky.
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the state event to send.
+     *
+     * * `state_key` - A unique key which defines the overwriting semantics for
+     * this piece of room state. This is often an empty string.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     */
+open func sendDelayedStateEvent(eventType: String, stateKey: String, content: String, delayMs: UInt64, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_send_delayed_state_event(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(stateKey),FfiConverterString.lower(content),FfiConverterUInt64.lower(delayMs),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Send a delayed message-like event to the room ([MSC4140]) that becomes
+     * sticky ([MSC4354]) once the homeserver sends it.
+     *
+     * See [`Room::send_delayed_event`] for the semantics of delayed events.
+     *
+     * Note that if the homeserver doesn't support sticky events, it will
+     * ignore the duration and send the event unsticky. Server support can be
+     * checked with [`Client::is_sticky_events_supported`].
+     *
+     * # Arguments
+     *
+     * * `event_type` - The type of the event to send.
+     *
+     * * `content` - The content of the event to send encoded as a JSON string.
+     *
+     * * `delay_ms` - How long, in milliseconds, the homeserver should hold on
+     * to the event.
+     *
+     * * `sticky_duration_ms` - How long the event stays sticky for once it is
+     * sent, in milliseconds, clamped to one hour.
+     *
+     * * `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
+     *
+     * Returns the `delay_id` identifying the scheduled event.
+     *
+     * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+     * [MSC4354]: https://github.com/matrix-org/matrix-spec-proposals/pull/4354
+     * [`Client::is_sticky_events_supported`]: crate::client::Client::is_sticky_events_supported
+     */
+open func sendStickyDelayedEvent(eventType: String, content: String, delayMs: UInt64, stickyDurationMs: UInt64, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_send_sticky_delayed_event(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content),FfiConverterUInt64.lower(delayMs),FfiConverterUInt64.lower(stickyDurationMs),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Get the image packs that can be used in this room.
+     *
+     * The packs the user enabled globally come first, then the packs defined
+     * in this room, then the packs of the joined spaces it belongs to.
+     */
+open func availableImagePacks(spaceService: SpaceService)async throws  -> [ImagePack]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_available_image_packs(
+                        self.uniffiCloneHandle(),FfiConverterTypeSpaceService_lower(spaceService)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeImagePack.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
+     * Get all the image packs defined in this room, including the ones
+     * without images, to manage them. They are sorted by state key.
+     */
+open func roomImagePacks()async throws  -> [ImagePack]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_room_room_image_packs(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeImagePack.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Subscribe to the message-like events of the given type in this room.
      *
      * The listener is called with every event of that type that a sync brings
@@ -13983,6 +15482,8 @@ open func subscribeToMessageLikeEvents(eventType: MessageLikeEventType, listener
      * - `content` - The content of the event to send encoded as JSON string.
      * - `duration_ms` - How long the event stays sticky for, in milliseconds,
      * clamped to one hour.
+     * - `request_config_override` - Overrides the client's request config for
+     * this request. Fields that are not set keep the client's values.
      *
      * # Returns
      *
@@ -13990,12 +15491,12 @@ open func subscribeToMessageLikeEvents(eventType: MessageLikeEventType, listener
      *
      * [`Client::is_sticky_events_supported`]: crate::client::Client::is_sticky_events_supported
      */
-open func sendStickyRaw(eventType: String, content: String, durationMs: UInt64)async throws  -> String  {
+open func sendStickyRaw(eventType: String, content: String, durationMs: UInt64, requestConfigOverride: RequestConfigOverride? = nil)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_matrix_sdk_ffi_fn_method_room_send_sticky_raw(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content),FfiConverterUInt64.lower(durationMs)
+                        self.uniffiCloneHandle(),FfiConverterString.lower(eventType),FfiConverterString.lower(content),FfiConverterUInt64.lower(durationMs),FfiConverterOptionTypeRequestConfigOverride.lower(requestConfigOverride)
                 )
             },
             pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
@@ -16207,6 +17708,166 @@ public func FfiConverterTypeSearchService_lift(_ handle: UInt64) throws -> Searc
 #endif
 public func FfiConverterTypeSearchService_lower(_ value: SearchService) -> UInt64 {
     return FfiConverterTypeSearchService.lower(value)
+}
+
+
+
+
+
+
+/**
+ * A secret storage key.
+ */
+public protocol SecretStorageKeyProtocol: AnyObject, Sendable {
+    
+    /**
+     * The base-58 representation of the key to present to the user.
+     *
+     * _Note_: This returns a copy of the private key material of the
+     * [`SecretStorageKey`] as a string. The caller needs to ensure that this
+     * string is zeroized.
+     */
+    func toBase58()  -> String
+    
+}
+/**
+ * A secret storage key.
+ */
+open class SecretStorageKey: SecretStorageKeyProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_secretstoragekey(self.handle, $0) }
+    }
+    /**
+     * Create a new random secret storage key.
+     */
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_constructor_secretstoragekey_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_secretstoragekey(handle, $0) }
+    }
+
+    
+    /**
+     * Create a new secret storage key from a passphrase.
+     */
+public static func newFromPassphrase(passphrase: String) -> SecretStorageKey  {
+    return try!  FfiConverterTypeSecretStorageKey_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_constructor_secretstoragekey_new_from_passphrase(
+        FfiConverterString.lower(passphrase),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+    /**
+     * The base-58 representation of the key to present to the user.
+     *
+     * _Note_: This returns a copy of the private key material of the
+     * [`SecretStorageKey`] as a string. The caller needs to ensure that this
+     * string is zeroized.
+     */
+open func toBase58() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_secretstoragekey_to_base58(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretStorageKey: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = SecretStorageKey
+
+    public static func lift(_ handle: UInt64) throws -> SecretStorageKey {
+        return SecretStorageKey(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: SecretStorageKey) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretStorageKey {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: SecretStorageKey, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretStorageKey_lift(_ handle: UInt64) throws -> SecretStorageKey {
+    return try FfiConverterTypeSecretStorageKey.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretStorageKey_lower(_ value: SecretStorageKey) -> UInt64 {
+    return FfiConverterTypeSecretStorageKey.lower(value)
 }
 
 
@@ -18488,16 +20149,6 @@ public protocol SqliteStoreBuilderProtocol: AnyObject, Sendable {
      */
     func poolMaxSize(poolMaxSize: UInt32?)  -> SqliteStoreBuilder
     
-    /**
-     * Tell the client that the system is memory constrained, like in a
-     * push notification process for example.
-     *
-     * So far, at the time of writing (2025-04-07), it changes the defaults
-     * of [`SqliteStoreConfig`]. Please check
-     * [`SqliteStoreConfig::with_low_memory_config`].
-     */
-    func systemIsMemoryConstrained()  -> SqliteStoreBuilder
-    
 }
 /**
  * A builder for configuring a Sqlite session store.
@@ -18686,23 +20337,6 @@ open func poolMaxSize(poolMaxSize: UInt32?) -> SqliteStoreBuilder  {
     uniffi_matrix_sdk_ffi_fn_method_sqlitestorebuilder_pool_max_size(
             self.uniffiCloneHandle(),
         FfiConverterOptionUInt32.lower(poolMaxSize),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Tell the client that the system is memory constrained, like in a
-     * push notification process for example.
-     *
-     * So far, at the time of writing (2025-04-07), it changes the defaults
-     * of [`SqliteStoreConfig`]. Please check
-     * [`SqliteStoreConfig::with_low_memory_config`].
-     */
-open func systemIsMemoryConstrained() -> SqliteStoreBuilder  {
-    return try!  FfiConverterTypeSqliteStoreBuilder_lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_matrix_sdk_ffi_fn_method_sqlitestorebuilder_system_is_memory_constrained(
-            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -19489,7 +21123,7 @@ public func FfiConverterTypeTaskHandle_lower(_ value: TaskHandle) -> UInt64 {
  * state publisher, making it straightforward to build reactive UIs on top of
  * the thread list.
  *
- * Obtain an instance via [`Room::thread_list_service`].
+ * Obtain an instance via [`crate::Room::thread_list_service`].
  */
 public protocol ThreadListServiceProtocol: AnyObject, Sendable {
     
@@ -19547,7 +21181,7 @@ public protocol ThreadListServiceProtocol: AnyObject, Sendable {
  * state publisher, making it straightforward to build reactive UIs on top of
  * the thread list.
  *
- * Obtain an instance via [`Room::thread_list_service`].
+ * Obtain an instance via [`crate::Room::thread_list_service`].
  */
 open class ThreadListService: ThreadListServiceProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -19936,6 +21570,15 @@ public protocol TimelineProtocol: AnyObject, Sendable {
     func fetchMembers() async 
     
     /**
+     * Get the ID of the closest visible event at or before the user's
+     * `m.fully_read` marker, or the marker's own event ID if neither is
+     * loaded.
+     *
+     * See [`matrix_sdk_ui::timeline::Timeline::fully_read_event_id`].
+     */
+    func fullyReadEventId()  -> String?
+    
+    /**
      * Get the current timeline item for the given event ID, if any.
      *
      * Will return a remote event, _or_ a local echo that has been sent but not
@@ -20074,6 +21717,20 @@ public protocol TimelineProtocol: AnyObject, Sendable {
     func sendReply(msg: RoomMessageEventContentWithoutRelation, eventId: String) async throws  -> SendHandle
     
     /**
+     * Sends an already uploaded image as a sticker, such as one of the images
+     * of an image pack.
+     *
+     * In a threaded timeline, the sticker is sent in the thread.
+     *
+     * # Arguments
+     *
+     * - `body` - A textual description of the sticker.
+     * - `url` - The `mxc://` URL of the image.
+     * - `info` - Metadata about the image, if known.
+     */
+    func sendSticker(body: String, url: String, info: ImageInfo?) async throws  -> SendHandle
+    
+    /**
      * Deprecated: use [`Self::send_attachment`] with `AttachmentKind::Video`.
      */
     func sendVideo(params: UploadParameters, thumbnailSource: UploadSource?, videoInfo: VideoInfo) throws  -> SendAttachmentJoinHandle
@@ -20090,6 +21747,14 @@ public protocol TimelineProtocol: AnyObject, Sendable {
     func sendWithExtraContent(msg: RoomMessageEventContentWithoutRelation, extraContentJson: String?) async throws  -> SendHandle
     
     func subscribeToBackPaginationStatus(listener: PaginationStatusListener) async throws  -> TaskHandle
+    
+    /**
+     * Subscribe to changes of [`Self::fully_read_event_id`]. The listener is
+     * called with the current value right away.
+     *
+     * See [`matrix_sdk_ui::timeline::Timeline::subscribe_fully_read_event_id`].
+     */
+    func subscribeToFullyReadEventId(listener: FullyReadEventIdListener)  -> TaskHandle
     
     /**
      * Toggle a reaction on an event.
@@ -20367,6 +22032,22 @@ open func fetchMembers()async   {
             errorHandler: nil
             
         )
+}
+    
+    /**
+     * Get the ID of the closest visible event at or before the user's
+     * `m.fully_read` marker, or the marker's own event ID if neither is
+     * loaded.
+     *
+     * See [`matrix_sdk_ui::timeline::Timeline::fully_read_event_id`].
+     */
+open func fullyReadEventId() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_timeline_fully_read_event_id(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -20749,6 +22430,34 @@ open func sendReply(msg: RoomMessageEventContentWithoutRelation, eventId: String
 }
     
     /**
+     * Sends an already uploaded image as a sticker, such as one of the images
+     * of an image pack.
+     *
+     * In a threaded timeline, the sticker is sent in the thread.
+     *
+     * # Arguments
+     *
+     * - `body` - A textual description of the sticker.
+     * - `url` - The `mxc://` URL of the image.
+     * - `info` - Metadata about the image, if known.
+     */
+open func sendSticker(body: String, url: String, info: ImageInfo?)async throws  -> SendHandle  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_timeline_send_sticker(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(body),FfiConverterString.lower(url),FfiConverterOptionTypeImageInfo.lower(info)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_u64,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_u64,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeSendHandle_lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
+}
+    
+    /**
      * Deprecated: use [`Self::send_attachment`] with `AttachmentKind::Video`.
      */
 open func sendVideo(params: UploadParameters, thumbnailSource: UploadSource?, videoInfo: VideoInfo)throws  -> SendAttachmentJoinHandle  {
@@ -20812,6 +22521,22 @@ open func subscribeToBackPaginationStatus(listener: PaginationStatusListener)asy
             liftFunc: FfiConverterTypeTaskHandle_lift,
             errorHandler: FfiConverterTypeClientError_lift
         )
+}
+    
+    /**
+     * Subscribe to changes of [`Self::fully_read_event_id`]. The listener is
+     * called with the current value right away.
+     *
+     * See [`matrix_sdk_ui::timeline::Timeline::subscribe_fully_read_event_id`].
+     */
+open func subscribeToFullyReadEventId(listener: FullyReadEventIdListener) -> TaskHandle  {
+    return try!  FfiConverterTypeTaskHandle_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_timeline_subscribe_to_fully_read_event_id(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceFullyReadEventIdListener_lower(listener),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -23151,6 +24876,11 @@ public struct EventTimelineItem {
      * Send state of our pending redaction of this event, if any.
      */
     public var redactionSendState: EventSendState?
+    /**
+     * The reason given with the redaction of this event, if any: from the
+     * server, or from our own redaction while it is still pending.
+     */
+    public var redactionReason: String?
     public var localCreatedAt: UInt64?
     public var readReceipts: [String: Receipt]
     public var origin: EventItemOrigin?
@@ -23172,7 +24902,11 @@ public struct EventTimelineItem {
          */editSendState: EventSendState?, 
         /**
          * Send state of our pending redaction of this event, if any.
-         */redactionSendState: EventSendState?, localCreatedAt: UInt64?, readReceipts: [String: Receipt], origin: EventItemOrigin?, canBeRepliedTo: Bool, lazyProvider: LazyTimelineItemProvider) {
+         */redactionSendState: EventSendState?, 
+        /**
+         * The reason given with the redaction of this event, if any: from the
+         * server, or from our own redaction while it is still pending.
+         */redactionReason: String?, localCreatedAt: UInt64?, readReceipts: [String: Receipt], origin: EventItemOrigin?, canBeRepliedTo: Bool, lazyProvider: LazyTimelineItemProvider) {
         self.isRemote = isRemote
         self.eventOrTransactionId = eventOrTransactionId
         self.sender = sender
@@ -23188,6 +24922,7 @@ public struct EventTimelineItem {
         self.localSendState = localSendState
         self.editSendState = editSendState
         self.redactionSendState = redactionSendState
+        self.redactionReason = redactionReason
         self.localCreatedAt = localCreatedAt
         self.readReceipts = readReceipts
         self.origin = origin
@@ -23226,6 +24961,7 @@ public struct FfiConverterTypeEventTimelineItem: FfiConverterRustBuffer {
                 localSendState: FfiConverterOptionTypeEventSendState.read(from: &buf), 
                 editSendState: FfiConverterOptionTypeEventSendState.read(from: &buf), 
                 redactionSendState: FfiConverterOptionTypeEventSendState.read(from: &buf), 
+                redactionReason: FfiConverterOptionString.read(from: &buf), 
                 localCreatedAt: FfiConverterOptionUInt64.read(from: &buf), 
                 readReceipts: FfiConverterDictionaryStringTypeReceipt.read(from: &buf), 
                 origin: FfiConverterOptionTypeEventItemOrigin.read(from: &buf), 
@@ -23250,6 +24986,7 @@ public struct FfiConverterTypeEventTimelineItem: FfiConverterRustBuffer {
         FfiConverterOptionTypeEventSendState.write(value.localSendState, into: &buf)
         FfiConverterOptionTypeEventSendState.write(value.editSendState, into: &buf)
         FfiConverterOptionTypeEventSendState.write(value.redactionSendState, into: &buf)
+        FfiConverterOptionString.write(value.redactionReason, into: &buf)
         FfiConverterOptionUInt64.write(value.localCreatedAt, into: &buf)
         FfiConverterDictionaryStringTypeReceipt.write(value.readReceipts, into: &buf)
         FfiConverterOptionTypeEventItemOrigin.write(value.origin, into: &buf)
@@ -23864,6 +25601,72 @@ public func FfiConverterTypeHttpPusherData_lower(_ value: HttpPusherData) -> Rus
 }
 
 
+public struct HttpSettings {
+    public var disableSslVerification: Bool
+    public var proxy: String?
+    public var userAgent: String?
+    public var additionalRootCertificates: [HttpCertificate]?
+    public var disableBuiltInRootCertificates: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(disableSslVerification: Bool = false, proxy: String? = nil, userAgent: String? = nil, additionalRootCertificates: [HttpCertificate]? = nil, disableBuiltInRootCertificates: Bool = false) {
+        self.disableSslVerification = disableSslVerification
+        self.proxy = proxy
+        self.userAgent = userAgent
+        self.additionalRootCertificates = additionalRootCertificates
+        self.disableBuiltInRootCertificates = disableBuiltInRootCertificates
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HttpSettings: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHttpSettings: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HttpSettings {
+        return
+            try HttpSettings(
+                disableSslVerification: FfiConverterBool.read(from: &buf), 
+                proxy: FfiConverterOptionString.read(from: &buf), 
+                userAgent: FfiConverterOptionString.read(from: &buf), 
+                additionalRootCertificates: FfiConverterOptionSequenceTypeHttpCertificate.read(from: &buf), 
+                disableBuiltInRootCertificates: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HttpSettings, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.disableSslVerification, into: &buf)
+        FfiConverterOptionString.write(value.proxy, into: &buf)
+        FfiConverterOptionString.write(value.userAgent, into: &buf)
+        FfiConverterOptionSequenceTypeHttpCertificate.write(value.additionalRootCertificates, into: &buf)
+        FfiConverterBool.write(value.disableBuiltInRootCertificates, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpSettings_lift(_ buf: RustBuffer) throws -> HttpSettings {
+    return try FfiConverterTypeHttpSettings.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpSettings_lower(_ value: HttpSettings) -> RustBuffer {
+    return FfiConverterTypeHttpSettings.lower(value)
+}
+
+
 public struct IdentityStatusChange: Equatable, Hashable {
     /**
      * The user ID of the user whose identity status changed
@@ -24127,6 +25930,252 @@ public func FfiConverterTypeImageMessageContent_lift(_ buf: RustBuffer) throws -
 #endif
 public func FfiConverterTypeImageMessageContent_lower(_ value: ImageMessageContent) -> RustBuffer {
     return FfiConverterTypeImageMessageContent.lower(value)
+}
+
+
+/**
+ * An image pack, holding custom emoticons and/or stickers.
+ */
+public struct ImagePack {
+    /**
+     * The room the pack is defined in.
+     */
+    public var roomId: String
+    /**
+     * The state key of the pack's state event, identifying it within its
+     * room.
+     */
+    public var stateKey: String
+    /**
+     * The name to display for the pack: its own display name if it has one,
+     * otherwise the name of its room. `None` only if neither has a name.
+     */
+    public var displayName: String?
+    /**
+     * The `mxc://` URL of the avatar to display for the pack: its own avatar
+     * if it has one, otherwise the avatar of its room. `None` only if neither
+     * has an avatar.
+     */
+    public var avatarUrl: String?
+    /**
+     * Whether the pack's images can be used as inline emoticons.
+     */
+    public var isEmoticonPack: Bool
+    /**
+     * Whether the pack's images can be sent as stickers.
+     */
+    public var isStickerPack: Bool
+    /**
+     * Whether the user enabled the pack globally, making it usable in all
+     * the rooms.
+     */
+    public var isEnabledGlobally: Bool
+    /**
+     * An attribution for the pack, crediting its original author or source
+     * for example.
+     */
+    public var attribution: String?
+    /**
+     * The pack's images.
+     */
+    public var images: [ImagePackImage]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The room the pack is defined in.
+         */roomId: String, 
+        /**
+         * The state key of the pack's state event, identifying it within its
+         * room.
+         */stateKey: String, 
+        /**
+         * The name to display for the pack: its own display name if it has one,
+         * otherwise the name of its room. `None` only if neither has a name.
+         */displayName: String?, 
+        /**
+         * The `mxc://` URL of the avatar to display for the pack: its own avatar
+         * if it has one, otherwise the avatar of its room. `None` only if neither
+         * has an avatar.
+         */avatarUrl: String?, 
+        /**
+         * Whether the pack's images can be used as inline emoticons.
+         */isEmoticonPack: Bool, 
+        /**
+         * Whether the pack's images can be sent as stickers.
+         */isStickerPack: Bool, 
+        /**
+         * Whether the user enabled the pack globally, making it usable in all
+         * the rooms.
+         */isEnabledGlobally: Bool, 
+        /**
+         * An attribution for the pack, crediting its original author or source
+         * for example.
+         */attribution: String?, 
+        /**
+         * The pack's images.
+         */images: [ImagePackImage]) {
+        self.roomId = roomId
+        self.stateKey = stateKey
+        self.displayName = displayName
+        self.avatarUrl = avatarUrl
+        self.isEmoticonPack = isEmoticonPack
+        self.isStickerPack = isStickerPack
+        self.isEnabledGlobally = isEnabledGlobally
+        self.attribution = attribution
+        self.images = images
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ImagePack: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeImagePack: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImagePack {
+        return
+            try ImagePack(
+                roomId: FfiConverterString.read(from: &buf), 
+                stateKey: FfiConverterString.read(from: &buf), 
+                displayName: FfiConverterOptionString.read(from: &buf), 
+                avatarUrl: FfiConverterOptionString.read(from: &buf), 
+                isEmoticonPack: FfiConverterBool.read(from: &buf), 
+                isStickerPack: FfiConverterBool.read(from: &buf), 
+                isEnabledGlobally: FfiConverterBool.read(from: &buf), 
+                attribution: FfiConverterOptionString.read(from: &buf), 
+                images: FfiConverterSequenceTypeImagePackImage.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ImagePack, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.roomId, into: &buf)
+        FfiConverterString.write(value.stateKey, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
+        FfiConverterOptionString.write(value.avatarUrl, into: &buf)
+        FfiConverterBool.write(value.isEmoticonPack, into: &buf)
+        FfiConverterBool.write(value.isStickerPack, into: &buf)
+        FfiConverterBool.write(value.isEnabledGlobally, into: &buf)
+        FfiConverterOptionString.write(value.attribution, into: &buf)
+        FfiConverterSequenceTypeImagePackImage.write(value.images, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImagePack_lift(_ buf: RustBuffer) throws -> ImagePack {
+    return try FfiConverterTypeImagePack.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImagePack_lower(_ value: ImagePack) -> RustBuffer {
+    return FfiConverterTypeImagePack.lower(value)
+}
+
+
+/**
+ * An image of an [`ImagePack`].
+ */
+public struct ImagePackImage {
+    /**
+     * The shortcode of the image, unique within its pack.
+     */
+    public var shortcode: String
+    /**
+     * The `mxc://` URL of the image.
+     */
+    public var url: String
+    /**
+     * A textual description of the image, falling back to its shortcode as
+     * the spec recommends. To be used as the `alt` of emoticons and the
+     * `body` of stickers.
+     */
+    public var body: String
+    /**
+     * Metadata about the image, to be used as the `info` of the `m.sticker`
+     * events it's sent as.
+     */
+    public var info: ImageInfo?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The shortcode of the image, unique within its pack.
+         */shortcode: String, 
+        /**
+         * The `mxc://` URL of the image.
+         */url: String, 
+        /**
+         * A textual description of the image, falling back to its shortcode as
+         * the spec recommends. To be used as the `alt` of emoticons and the
+         * `body` of stickers.
+         */body: String, 
+        /**
+         * Metadata about the image, to be used as the `info` of the `m.sticker`
+         * events it's sent as.
+         */info: ImageInfo?) {
+        self.shortcode = shortcode
+        self.url = url
+        self.body = body
+        self.info = info
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ImagePackImage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeImagePackImage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImagePackImage {
+        return
+            try ImagePackImage(
+                shortcode: FfiConverterString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                body: FfiConverterString.read(from: &buf), 
+                info: FfiConverterOptionTypeImageInfo.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ImagePackImage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.shortcode, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.body, into: &buf)
+        FfiConverterOptionTypeImageInfo.write(value.info, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImagePackImage_lift(_ buf: RustBuffer) throws -> ImagePackImage {
+    return try FfiConverterTypeImagePackImage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeImagePackImage_lower(_ value: ImagePackImage) -> RustBuffer {
+    return FfiConverterTypeImagePackImage.lower(value)
 }
 
 
@@ -25281,6 +27330,85 @@ public func FfiConverterTypeMsgLikeContent_lower(_ value: MsgLikeContent) -> Rus
 }
 
 
+/**
+ * A batch of the rooms the current user shares with another user.
+ */
+public struct MutualRooms: Equatable, Hashable {
+    /**
+     * The total number of shared rooms, across all batches.
+     */
+    public var count: UInt64
+    /**
+     * The IDs of the shared rooms in this batch.
+     */
+    public var joined: [String]
+    /**
+     * The token to pass as `from` to get the next batch, if there is one.
+     */
+    public var nextBatch: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The total number of shared rooms, across all batches.
+         */count: UInt64, 
+        /**
+         * The IDs of the shared rooms in this batch.
+         */joined: [String], 
+        /**
+         * The token to pass as `from` to get the next batch, if there is one.
+         */nextBatch: String?) {
+        self.count = count
+        self.joined = joined
+        self.nextBatch = nextBatch
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MutualRooms: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMutualRooms: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MutualRooms {
+        return
+            try MutualRooms(
+                count: FfiConverterUInt64.read(from: &buf), 
+                joined: FfiConverterSequenceString.read(from: &buf), 
+                nextBatch: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MutualRooms, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.count, into: &buf)
+        FfiConverterSequenceString.write(value.joined, into: &buf)
+        FfiConverterOptionString.write(value.nextBatch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMutualRooms_lift(_ buf: RustBuffer) throws -> MutualRooms {
+    return try FfiConverterTypeMutualRooms.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMutualRooms_lower(_ value: MutualRooms) -> RustBuffer {
+    return FfiConverterTypeMutualRooms.lower(value)
+}
+
+
 public struct NoticeMessageContent: Equatable, Hashable {
     public var body: String
     public var formatted: FormattedBody?
@@ -25691,10 +27819,19 @@ public struct NotificationRoomInfo: Equatable, Hashable {
     public var isDirect: Bool
     public var isSpace: Bool
     public var isDm: Bool
+    /**
+     * Whether the current user is allowed to send an `m.room.message` event
+     * in the room, according to the room's power levels.
+     */
+    public var canSendMessage: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(displayName: String, avatarUrl: String?, canonicalAlias: String?, topic: String?, joinRule: JoinRule?, joinedMembersCount: UInt64, activeServiceMembersCount: UInt64, serviceMembers: [String], isEncrypted: Bool?, isDirect: Bool, isSpace: Bool, isDm: Bool) {
+    public init(displayName: String, avatarUrl: String?, canonicalAlias: String?, topic: String?, joinRule: JoinRule?, joinedMembersCount: UInt64, activeServiceMembersCount: UInt64, serviceMembers: [String], isEncrypted: Bool?, isDirect: Bool, isSpace: Bool, isDm: Bool, 
+        /**
+         * Whether the current user is allowed to send an `m.room.message` event
+         * in the room, according to the room's power levels.
+         */canSendMessage: Bool) {
         self.displayName = displayName
         self.avatarUrl = avatarUrl
         self.canonicalAlias = canonicalAlias
@@ -25707,6 +27844,7 @@ public struct NotificationRoomInfo: Equatable, Hashable {
         self.isDirect = isDirect
         self.isSpace = isSpace
         self.isDm = isDm
+        self.canSendMessage = canSendMessage
     }
 
     
@@ -25736,7 +27874,8 @@ public struct FfiConverterTypeNotificationRoomInfo: FfiConverterRustBuffer {
                 isEncrypted: FfiConverterOptionBool.read(from: &buf), 
                 isDirect: FfiConverterBool.read(from: &buf), 
                 isSpace: FfiConverterBool.read(from: &buf), 
-                isDm: FfiConverterBool.read(from: &buf)
+                isDm: FfiConverterBool.read(from: &buf), 
+                canSendMessage: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -25753,6 +27892,7 @@ public struct FfiConverterTypeNotificationRoomInfo: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isDirect, into: &buf)
         FfiConverterBool.write(value.isSpace, into: &buf)
         FfiConverterBool.write(value.isDm, into: &buf)
+        FfiConverterBool.write(value.canSendMessage, into: &buf)
     }
 }
 
@@ -27072,6 +29212,89 @@ public func FfiConverterTypePredecessorRoom_lower(_ value: PredecessorRoom) -> R
 }
 
 
+/**
+ * A user's presence, as reported by the homeserver.
+ */
+public struct PresenceInfo: Equatable, Hashable {
+    public var presence: PresenceState
+    /**
+     * The user's status message, if they set one.
+     */
+    public var statusMsg: String?
+    /**
+     * Whether the user is currently active.
+     */
+    public var currentlyActive: Bool?
+    /**
+     * How long ago, in milliseconds, the user last performed an action.
+     */
+    public var lastActiveAgoMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(presence: PresenceState, 
+        /**
+         * The user's status message, if they set one.
+         */statusMsg: String?, 
+        /**
+         * Whether the user is currently active.
+         */currentlyActive: Bool?, 
+        /**
+         * How long ago, in milliseconds, the user last performed an action.
+         */lastActiveAgoMs: UInt64?) {
+        self.presence = presence
+        self.statusMsg = statusMsg
+        self.currentlyActive = currentlyActive
+        self.lastActiveAgoMs = lastActiveAgoMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PresenceInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePresenceInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PresenceInfo {
+        return
+            try PresenceInfo(
+                presence: FfiConverterTypePresenceState.read(from: &buf), 
+                statusMsg: FfiConverterOptionString.read(from: &buf), 
+                currentlyActive: FfiConverterOptionBool.read(from: &buf), 
+                lastActiveAgoMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PresenceInfo, into buf: inout [UInt8]) {
+        FfiConverterTypePresenceState.write(value.presence, into: &buf)
+        FfiConverterOptionString.write(value.statusMsg, into: &buf)
+        FfiConverterOptionBool.write(value.currentlyActive, into: &buf)
+        FfiConverterOptionUInt64.write(value.lastActiveAgoMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceInfo_lift(_ buf: RustBuffer) throws -> PresenceInfo {
+    return try FfiConverterTypePresenceInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresenceInfo_lower(_ value: PresenceInfo) -> RustBuffer {
+    return FfiConverterTypePresenceInfo.lower(value)
+}
+
+
 public struct PusherIdentifiers: Equatable, Hashable {
     public var pushkey: String
     public var appId: String
@@ -27383,6 +29606,11 @@ public struct RequestConfig: Equatable, Hashable {
      * Base delay between retries.
      */
     public var maxRetryTime: UInt64?
+    /**
+     * Timeout for each read operation in milliseconds, which resets after a
+     * successful read. Defaults to 60 seconds.
+     */
+    public var readTimeout: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -27398,11 +29626,16 @@ public struct RequestConfig: Equatable, Hashable {
          */maxConcurrentRequests: UInt64?, 
         /**
          * Base delay between retries.
-         */maxRetryTime: UInt64?) {
+         */maxRetryTime: UInt64?, 
+        /**
+         * Timeout for each read operation in milliseconds, which resets after a
+         * successful read. Defaults to 60 seconds.
+         */readTimeout: UInt64? = nil) {
         self.retryLimit = retryLimit
         self.timeout = timeout
         self.maxConcurrentRequests = maxConcurrentRequests
         self.maxRetryTime = maxRetryTime
+        self.readTimeout = readTimeout
     }
 
     
@@ -27424,7 +29657,8 @@ public struct FfiConverterTypeRequestConfig: FfiConverterRustBuffer {
                 retryLimit: FfiConverterOptionUInt64.read(from: &buf), 
                 timeout: FfiConverterOptionUInt64.read(from: &buf), 
                 maxConcurrentRequests: FfiConverterOptionUInt64.read(from: &buf), 
-                maxRetryTime: FfiConverterOptionUInt64.read(from: &buf)
+                maxRetryTime: FfiConverterOptionUInt64.read(from: &buf), 
+                readTimeout: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -27433,6 +29667,7 @@ public struct FfiConverterTypeRequestConfig: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.timeout, into: &buf)
         FfiConverterOptionUInt64.write(value.maxConcurrentRequests, into: &buf)
         FfiConverterOptionUInt64.write(value.maxRetryTime, into: &buf)
+        FfiConverterOptionUInt64.write(value.readTimeout, into: &buf)
     }
 }
 
@@ -27449,6 +29684,77 @@ public func FfiConverterTypeRequestConfig_lift(_ buf: RustBuffer) throws -> Requ
 #endif
 public func FfiConverterTypeRequestConfig_lower(_ value: RequestConfig) -> RustBuffer {
     return FfiConverterTypeRequestConfig.lower(value)
+}
+
+
+/**
+ * Overrides of the client's request config for a single request.
+ *
+ * Fields that are not set keep the values of the client's request config.
+ */
+public struct RequestConfigOverride: Equatable, Hashable {
+    /**
+     * Max number of retries. `0` disables retries.
+     */
+    public var retryLimit: UInt64?
+    /**
+     * Timeout for a single attempt of the request, in milliseconds.
+     */
+    public var timeout: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Max number of retries. `0` disables retries.
+         */retryLimit: UInt64?, 
+        /**
+         * Timeout for a single attempt of the request, in milliseconds.
+         */timeout: UInt64?) {
+        self.retryLimit = retryLimit
+        self.timeout = timeout
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RequestConfigOverride: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestConfigOverride: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestConfigOverride {
+        return
+            try RequestConfigOverride(
+                retryLimit: FfiConverterOptionUInt64.read(from: &buf), 
+                timeout: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RequestConfigOverride, into buf: inout [UInt8]) {
+        FfiConverterOptionUInt64.write(value.retryLimit, into: &buf)
+        FfiConverterOptionUInt64.write(value.timeout, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestConfigOverride_lift(_ buf: RustBuffer) throws -> RequestConfigOverride {
+    return try FfiConverterTypeRequestConfigOverride.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestConfigOverride_lower(_ value: RequestConfigOverride) -> RustBuffer {
+    return FfiConverterTypeRequestConfigOverride.lower(value)
 }
 
 
@@ -27518,6 +29824,229 @@ public func FfiConverterTypeResolvedRoomAlias_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeResolvedRoomAlias_lower(_ value: ResolvedRoomAlias) -> RustBuffer {
     return FfiConverterTypeResolvedRoomAlias.lower(value)
+}
+
+
+/**
+ * The server's message retention policy configuration.
+ *
+ * See
+ * [MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)
+ * for more info.
+ */
+public struct RetentionConfiguration: Equatable, Hashable {
+    /**
+     * The server's default retention policy (`"*"`), if any.
+     */
+    public var defaultPolicy: RoomRetentionPolicy?
+    /**
+     * Map between a room ID and the per-room override the server defines for
+     * that room.
+     */
+    public var roomPolicies: [String: RoomRetentionPolicy]
+    /**
+     * Limits to apply to policies defined by `m.room.retention` state events.
+     */
+    public var limits: RetentionLimits
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The server's default retention policy (`"*"`), if any.
+         */defaultPolicy: RoomRetentionPolicy?, 
+        /**
+         * Map between a room ID and the per-room override the server defines for
+         * that room.
+         */roomPolicies: [String: RoomRetentionPolicy], 
+        /**
+         * Limits to apply to policies defined by `m.room.retention` state events.
+         */limits: RetentionLimits) {
+        self.defaultPolicy = defaultPolicy
+        self.roomPolicies = roomPolicies
+        self.limits = limits
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RetentionConfiguration: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRetentionConfiguration: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RetentionConfiguration {
+        return
+            try RetentionConfiguration(
+                defaultPolicy: FfiConverterOptionTypeRoomRetentionPolicy.read(from: &buf), 
+                roomPolicies: FfiConverterDictionaryStringTypeRoomRetentionPolicy.read(from: &buf), 
+                limits: FfiConverterTypeRetentionLimits.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RetentionConfiguration, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeRoomRetentionPolicy.write(value.defaultPolicy, into: &buf)
+        FfiConverterDictionaryStringTypeRoomRetentionPolicy.write(value.roomPolicies, into: &buf)
+        FfiConverterTypeRetentionLimits.write(value.limits, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionConfiguration_lift(_ buf: RustBuffer) throws -> RetentionConfiguration {
+    return try FfiConverterTypeRetentionConfiguration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionConfiguration_lower(_ value: RetentionConfiguration) -> RustBuffer {
+    return FfiConverterTypeRetentionConfiguration.lower(value)
+}
+
+
+/**
+ * Global limits for the per-room retention policy lifetimes.
+ */
+public struct RetentionLifetimeLimits: Equatable, Hashable {
+    /**
+     * The minimum accepted value for this limit.
+     */
+    public var min: TimeInterval?
+    /**
+     * The maximum accepted value for this limit.
+     */
+    public var max: TimeInterval?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The minimum accepted value for this limit.
+         */min: TimeInterval?, 
+        /**
+         * The maximum accepted value for this limit.
+         */max: TimeInterval?) {
+        self.min = min
+        self.max = max
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RetentionLifetimeLimits: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRetentionLifetimeLimits: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RetentionLifetimeLimits {
+        return
+            try RetentionLifetimeLimits(
+                min: FfiConverterOptionDuration.read(from: &buf), 
+                max: FfiConverterOptionDuration.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RetentionLifetimeLimits, into buf: inout [UInt8]) {
+        FfiConverterOptionDuration.write(value.min, into: &buf)
+        FfiConverterOptionDuration.write(value.max, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionLifetimeLimits_lift(_ buf: RustBuffer) throws -> RetentionLifetimeLimits {
+    return try FfiConverterTypeRetentionLifetimeLimits.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionLifetimeLimits_lower(_ value: RetentionLifetimeLimits) -> RustBuffer {
+    return FfiConverterTypeRetentionLifetimeLimits.lower(value)
+}
+
+
+/**
+ * Limits to apply to policies defined by `m.room.retention` state events.
+ */
+public struct RetentionLimits: Equatable, Hashable {
+    /**
+     * Limits to apply to the minimum lifetime of `m.room.retention` policies.
+     */
+    public var minLifetime: RetentionLifetimeLimits?
+    /**
+     * Limits to apply to the maximum lifetime of `m.room.retention` policies.
+     */
+    public var maxLifetime: RetentionLifetimeLimits?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Limits to apply to the minimum lifetime of `m.room.retention` policies.
+         */minLifetime: RetentionLifetimeLimits?, 
+        /**
+         * Limits to apply to the maximum lifetime of `m.room.retention` policies.
+         */maxLifetime: RetentionLifetimeLimits?) {
+        self.minLifetime = minLifetime
+        self.maxLifetime = maxLifetime
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RetentionLimits: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRetentionLimits: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RetentionLimits {
+        return
+            try RetentionLimits(
+                minLifetime: FfiConverterOptionTypeRetentionLifetimeLimits.read(from: &buf), 
+                maxLifetime: FfiConverterOptionTypeRetentionLifetimeLimits.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RetentionLimits, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeRetentionLifetimeLimits.write(value.minLifetime, into: &buf)
+        FfiConverterOptionTypeRetentionLifetimeLimits.write(value.maxLifetime, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionLimits_lift(_ buf: RustBuffer) throws -> RetentionLimits {
+    return try FfiConverterTypeRetentionLimits.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRetentionLimits_lower(_ value: RetentionLimits) -> RustBuffer {
+    return FfiConverterTypeRetentionLimits.lower(value)
 }
 
 
@@ -27772,10 +30301,6 @@ public struct RoomInfo {
      */
     public var numUnreadMentions: UInt64
     /**
-     * Event ID of the user's `m.fully_read` marker for this room, if any.
-     */
-    public var fullyReadEventId: String?
-    /**
      * The currently pinned event ids.
      */
     public var pinnedEventIds: [String]
@@ -27845,9 +30370,6 @@ public struct RoomInfo {
          * notification settings.
          */numUnreadMentions: UInt64, 
         /**
-         * Event ID of the user's `m.fully_read` marker for this room, if any.
-         */fullyReadEventId: String?, 
-        /**
          * The currently pinned event ids.
          */pinnedEventIds: [String], 
         /**
@@ -27902,7 +30424,6 @@ public struct RoomInfo {
         self.numUnreadMessages = numUnreadMessages
         self.numUnreadNotifications = numUnreadNotifications
         self.numUnreadMentions = numUnreadMentions
-        self.fullyReadEventId = fullyReadEventId
         self.pinnedEventIds = pinnedEventIds
         self.joinRule = joinRule
         self.historyVisibility = historyVisibility
@@ -27961,7 +30482,6 @@ public struct FfiConverterTypeRoomInfo: FfiConverterRustBuffer {
                 numUnreadMessages: FfiConverterUInt64.read(from: &buf), 
                 numUnreadNotifications: FfiConverterUInt64.read(from: &buf), 
                 numUnreadMentions: FfiConverterUInt64.read(from: &buf), 
-                fullyReadEventId: FfiConverterOptionString.read(from: &buf), 
                 pinnedEventIds: FfiConverterSequenceString.read(from: &buf), 
                 joinRule: FfiConverterOptionTypeJoinRule.read(from: &buf), 
                 historyVisibility: FfiConverterTypeRoomHistoryVisibility.read(from: &buf), 
@@ -28006,7 +30526,6 @@ public struct FfiConverterTypeRoomInfo: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.numUnreadMessages, into: &buf)
         FfiConverterUInt64.write(value.numUnreadNotifications, into: &buf)
         FfiConverterUInt64.write(value.numUnreadMentions, into: &buf)
-        FfiConverterOptionString.write(value.fullyReadEventId, into: &buf)
         FfiConverterSequenceString.write(value.pinnedEventIds, into: &buf)
         FfiConverterOptionTypeJoinRule.write(value.joinRule, into: &buf)
         FfiConverterTypeRoomHistoryVisibility.write(value.historyVisibility, into: &buf)
@@ -28029,6 +30548,60 @@ public func FfiConverterTypeRoomInfo_lift(_ buf: RustBuffer) throws -> RoomInfo 
 #endif
 public func FfiConverterTypeRoomInfo_lower(_ value: RoomInfo) -> RustBuffer {
     return FfiConverterTypeRoomInfo.lower(value)
+}
+
+
+public struct RoomKeyImportSummary: Equatable, Hashable {
+    public var importedCount: UInt64
+    public var totalCount: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(importedCount: UInt64, totalCount: UInt64) {
+        self.importedCount = importedCount
+        self.totalCount = totalCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RoomKeyImportSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoomKeyImportSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoomKeyImportSummary {
+        return
+            try RoomKeyImportSummary(
+                importedCount: FfiConverterUInt64.read(from: &buf), 
+                totalCount: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RoomKeyImportSummary, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.importedCount, into: &buf)
+        FfiConverterUInt64.write(value.totalCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomKeyImportSummary_lift(_ buf: RustBuffer) throws -> RoomKeyImportSummary {
+    return try FfiConverterTypeRoomKeyImportSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomKeyImportSummary_lower(_ value: RoomKeyImportSummary) -> RustBuffer {
+    return FfiConverterTypeRoomKeyImportSummary.lower(value)
 }
 
 
@@ -28788,6 +31361,76 @@ public func FfiConverterTypeRoomPreviewInfo_lift(_ buf: RustBuffer) throws -> Ro
 #endif
 public func FfiConverterTypeRoomPreviewInfo_lower(_ value: RoomPreviewInfo) -> RustBuffer {
     return FfiConverterTypeRoomPreviewInfo.lower(value)
+}
+
+
+/**
+ * A message retention policy
+ * ([MSC1763](https://github.com/matrix-org/matrix-spec-proposals/pull/1763)).
+ */
+public struct RoomRetentionPolicy: Equatable, Hashable {
+    /**
+     * The minimum amount of time messages should be kept, if any.
+     */
+    public var minLifetime: TimeInterval?
+    /**
+     * The maximum amount of time messages should be kept, if any.
+     */
+    public var maxLifetime: TimeInterval?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The minimum amount of time messages should be kept, if any.
+         */minLifetime: TimeInterval?, 
+        /**
+         * The maximum amount of time messages should be kept, if any.
+         */maxLifetime: TimeInterval?) {
+        self.minLifetime = minLifetime
+        self.maxLifetime = maxLifetime
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RoomRetentionPolicy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRoomRetentionPolicy: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RoomRetentionPolicy {
+        return
+            try RoomRetentionPolicy(
+                minLifetime: FfiConverterOptionDuration.read(from: &buf), 
+                maxLifetime: FfiConverterOptionDuration.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RoomRetentionPolicy, into buf: inout [UInt8]) {
+        FfiConverterOptionDuration.write(value.minLifetime, into: &buf)
+        FfiConverterOptionDuration.write(value.maxLifetime, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomRetentionPolicy_lift(_ buf: RustBuffer) throws -> RoomRetentionPolicy {
+    return try FfiConverterTypeRoomRetentionPolicy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRoomRetentionPolicy_lower(_ value: RoomRetentionPolicy) -> RustBuffer {
+    return FfiConverterTypeRoomRetentionPolicy.lower(value)
 }
 
 
@@ -29937,8 +32580,8 @@ public func FfiConverterTypeSpaceRoom_lower(_ value: SpaceRoom) -> RustBuffer {
  */
 public struct StartDehydratedDevicesSettings: Equatable, Hashable {
     /**
-     * Force generation of a fresh random pickle key on start, replacing any
-     * existing entry in Secret Storage and the local cache.
+     * Force generation of a fresh random dehydration key on start, replacing
+     * any existing entry in Secret Storage and the local cache.
      */
     public var createNewKey: Bool
     /**
@@ -29947,7 +32590,7 @@ public struct StartDehydratedDevicesSettings: Equatable, Hashable {
      */
     public var rehydrate: Bool
     /**
-     * If `true`, the call becomes a no-op when no pickle key is cached
+     * If `true`, the call becomes a no-op when no dehydration key is cached
      * locally.
      */
     public var onlyIfKeyCached: Bool
@@ -29956,15 +32599,15 @@ public struct StartDehydratedDevicesSettings: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * Force generation of a fresh random pickle key on start, replacing any
-         * existing entry in Secret Storage and the local cache.
+         * Force generation of a fresh random dehydration key on start, replacing
+         * any existing entry in Secret Storage and the local cache.
          */createNewKey: Bool = false, 
         /**
          * Whether to attempt to rehydrate the existing dehydrated device, if any,
          * before creating the next one.
          */rehydrate: Bool = true, 
         /**
-         * If `true`, the call becomes a no-op when no pickle key is cached
+         * If `true`, the call becomes a no-op when no dehydration key is cached
          * locally.
          */onlyIfKeyCached: Bool = false) {
         self.createNewKey = createNewKey
@@ -32498,10 +35141,23 @@ public struct VideoInfo {
     public var thumbnailInfo: ThumbnailInfo?
     public var thumbnailSource: MediaSource?
     public var blurhash: String?
+    /**
+     * Whether this video should be displayed as a circle video
+     * ([MSC4546](https://github.com/matrix-org/matrix-spec-proposals/pull/4546)).
+     *
+     * Defaults to `false`.
+     */
+    public var circle: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(duration: TimeInterval?, height: UInt64?, width: UInt64?, mimetype: String?, size: UInt64?, thumbnailInfo: ThumbnailInfo?, thumbnailSource: MediaSource?, blurhash: String?) {
+    public init(duration: TimeInterval?, height: UInt64?, width: UInt64?, mimetype: String?, size: UInt64?, thumbnailInfo: ThumbnailInfo?, thumbnailSource: MediaSource?, blurhash: String?, 
+        /**
+         * Whether this video should be displayed as a circle video
+         * ([MSC4546](https://github.com/matrix-org/matrix-spec-proposals/pull/4546)).
+         *
+         * Defaults to `false`.
+         */circle: Bool = false) {
         self.duration = duration
         self.height = height
         self.width = width
@@ -32510,6 +35166,7 @@ public struct VideoInfo {
         self.thumbnailInfo = thumbnailInfo
         self.thumbnailSource = thumbnailSource
         self.blurhash = blurhash
+        self.circle = circle
     }
 
     
@@ -32535,7 +35192,8 @@ public struct FfiConverterTypeVideoInfo: FfiConverterRustBuffer {
                 size: FfiConverterOptionUInt64.read(from: &buf), 
                 thumbnailInfo: FfiConverterOptionTypeThumbnailInfo.read(from: &buf), 
                 thumbnailSource: FfiConverterOptionTypeMediaSource.read(from: &buf), 
-                blurhash: FfiConverterOptionString.read(from: &buf)
+                blurhash: FfiConverterOptionString.read(from: &buf), 
+                circle: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -32548,6 +35206,7 @@ public struct FfiConverterTypeVideoInfo: FfiConverterRustBuffer {
         FfiConverterOptionTypeThumbnailInfo.write(value.thumbnailInfo, into: &buf)
         FfiConverterOptionTypeMediaSource.write(value.thumbnailSource, into: &buf)
         FfiConverterOptionString.write(value.blurhash, into: &buf)
+        FfiConverterBool.write(value.circle, into: &buf)
     }
 }
 
@@ -32576,18 +35235,32 @@ public struct VideoMessageContent {
     public var formattedCaption: FormattedBody?
     public var source: MediaSource
     public var info: VideoInfo?
+    /**
+     * Whether this video should be displayed as a circle video
+     * ([MSC4546](https://github.com/matrix-org/matrix-spec-proposals/pull/4546)).
+     *
+     * Defaults to `false`.
+     */
+    public var circle: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
          * The computed filename, for use in a client.
-         */filename: String, caption: String?, formattedCaption: FormattedBody?, source: MediaSource, info: VideoInfo?) {
+         */filename: String, caption: String?, formattedCaption: FormattedBody?, source: MediaSource, info: VideoInfo?, 
+        /**
+         * Whether this video should be displayed as a circle video
+         * ([MSC4546](https://github.com/matrix-org/matrix-spec-proposals/pull/4546)).
+         *
+         * Defaults to `false`.
+         */circle: Bool = false) {
         self.filename = filename
         self.caption = caption
         self.formattedCaption = formattedCaption
         self.source = source
         self.info = info
+        self.circle = circle
     }
 
     
@@ -32610,7 +35283,8 @@ public struct FfiConverterTypeVideoMessageContent: FfiConverterRustBuffer {
                 caption: FfiConverterOptionString.read(from: &buf), 
                 formattedCaption: FfiConverterOptionTypeFormattedBody.read(from: &buf), 
                 source: FfiConverterTypeMediaSource.read(from: &buf), 
-                info: FfiConverterOptionTypeVideoInfo.read(from: &buf)
+                info: FfiConverterOptionTypeVideoInfo.read(from: &buf), 
+                circle: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -32620,6 +35294,7 @@ public struct FfiConverterTypeVideoMessageContent: FfiConverterRustBuffer {
         FfiConverterOptionTypeFormattedBody.write(value.formattedCaption, into: &buf)
         FfiConverterTypeMediaSource.write(value.source, into: &buf)
         FfiConverterOptionTypeVideoInfo.write(value.info, into: &buf)
+        FfiConverterBool.write(value.circle, into: &buf)
     }
 }
 
@@ -32686,6 +35361,17 @@ public struct WidgetCapabilities: Equatable, Hashable {
      * session over to the homeserver (MSC4533).
      */
     public var rtcLivekitDelegateDelayedLeave: Bool
+    /**
+     * This allows the widget to send sticky events (MSC4354) of the types it
+     * may send, as per MSC4407.
+     */
+    public var sendStickyEvent: Bool
+    /**
+     * This allows the widget to receive the live sticky events (MSC4354) of
+     * the types it may read when its capabilities are negotiated, as per
+     * MSC4407.
+     */
+    public var receiveStickyEvent: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -32723,7 +35409,16 @@ public struct WidgetCapabilities: Equatable, Hashable {
         /**
          * This allows the widget to hand the delayed leave event of a MatrixRTC
          * session over to the homeserver (MSC4533).
-         */rtcLivekitDelegateDelayedLeave: Bool) {
+         */rtcLivekitDelegateDelayedLeave: Bool, 
+        /**
+         * This allows the widget to send sticky events (MSC4354) of the types it
+         * may send, as per MSC4407.
+         */sendStickyEvent: Bool, 
+        /**
+         * This allows the widget to receive the live sticky events (MSC4354) of
+         * the types it may read when its capabilities are negotiated, as per
+         * MSC4407.
+         */receiveStickyEvent: Bool) {
         self.read = read
         self.send = send
         self.requiresClient = requiresClient
@@ -32733,6 +35428,8 @@ public struct WidgetCapabilities: Equatable, Hashable {
         self.rtcTransports = rtcTransports
         self.rtcLivekitGetToken = rtcLivekitGetToken
         self.rtcLivekitDelegateDelayedLeave = rtcLivekitDelegateDelayedLeave
+        self.sendStickyEvent = sendStickyEvent
+        self.receiveStickyEvent = receiveStickyEvent
     }
 
     
@@ -32759,7 +35456,9 @@ public struct FfiConverterTypeWidgetCapabilities: FfiConverterRustBuffer {
                 downloadFiles: FfiConverterBool.read(from: &buf), 
                 rtcTransports: FfiConverterBool.read(from: &buf), 
                 rtcLivekitGetToken: FfiConverterBool.read(from: &buf), 
-                rtcLivekitDelegateDelayedLeave: FfiConverterBool.read(from: &buf)
+                rtcLivekitDelegateDelayedLeave: FfiConverterBool.read(from: &buf), 
+                sendStickyEvent: FfiConverterBool.read(from: &buf), 
+                receiveStickyEvent: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -32773,6 +35472,8 @@ public struct FfiConverterTypeWidgetCapabilities: FfiConverterRustBuffer {
         FfiConverterBool.write(value.rtcTransports, into: &buf)
         FfiConverterBool.write(value.rtcLivekitGetToken, into: &buf)
         FfiConverterBool.write(value.rtcLivekitDelegateDelayedLeave, into: &buf)
+        FfiConverterBool.write(value.sendStickyEvent, into: &buf)
+        FfiConverterBool.write(value.receiveStickyEvent, into: &buf)
     }
 }
 
@@ -34856,7 +37557,7 @@ enum DehydratedDeviceError: Swift.Error, Equatable, Hashable, Foundation.Localiz
     case NotLoggedIn(message: String)
     
     /**
-     * The supplied base64-encoded pickle key did not decode to 32 bytes.
+     * The supplied base64-encoded dehydration key did not decode to 32 bytes.
      */
     case InvalidPickleKey(message: String)
     
@@ -34981,7 +37682,7 @@ public enum DehydratedDeviceEvent: Equatable, Hashable {
      */
     case deleted
     /**
-     * A pickle key was cached in the local crypto store.
+     * A dehydration key was cached in the local crypto store.
      */
     case keyCached
     /**
@@ -35125,6 +37826,94 @@ public func FfiConverterTypeDehydratedDeviceEvent_lift(_ buf: RustBuffer) throws
 #endif
 public func FfiConverterTypeDehydratedDeviceEvent_lower(_ value: DehydratedDeviceEvent) -> RustBuffer {
     return FfiConverterTypeDehydratedDeviceEvent.lower(value)
+}
+
+
+
+/**
+ * What to do with a delayed event that hasn't been distributed to the room
+ * yet ([MSC4140]).
+ *
+ * [MSC4140]: https://github.com/matrix-org/matrix-spec-proposals/pull/4140
+ */
+
+public enum DelayedEventUpdateAction: Equatable, Hashable {
+    
+    /**
+     * Cancel the delayed event: it will never be sent to the room.
+     */
+    case cancel
+    /**
+     * Restart the delay timeout, keeping the event scheduled.
+     */
+    case restart
+    /**
+     * Send the event to the room right away.
+     */
+    case send
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DelayedEventUpdateAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDelayedEventUpdateAction: FfiConverterRustBuffer {
+    typealias SwiftType = DelayedEventUpdateAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DelayedEventUpdateAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .cancel
+        
+        case 2: return .restart
+        
+        case 3: return .send
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DelayedEventUpdateAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .cancel:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .restart:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .send:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDelayedEventUpdateAction_lift(_ buf: RustBuffer) throws -> DelayedEventUpdateAction {
+    return try FfiConverterTypeDelayedEventUpdateAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDelayedEventUpdateAction_lower(_ value: DelayedEventUpdateAction) -> RustBuffer {
+    return FfiConverterTypeDelayedEventUpdateAction.lower(value)
 }
 
 
@@ -37573,6 +40362,126 @@ public func FfiConverterTypeHistoryVisibility_lower(_ value: HistoryVisibility) 
 
 
 public 
+enum HttpClientError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case FailedToFormatCertificate(derError: String, pemError: String
+    )
+    case HttpClientCreation(error: String
+    )
+    case GetUrl(msg: String, 
+        /**
+         * The HTTP status code of the response, if the server responded with
+         * an error. `None` if the request failed before getting a response.
+         */statusCode: UInt16?, 
+        /**
+         * The body of the response, if the server responded with an error.
+         */details: String?
+    )
+    case FailedToFormatUrl(url: String, msg: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension HttpClientError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHttpClientError: FfiConverterRustBuffer {
+    typealias SwiftType = HttpClientError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HttpClientError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .FailedToFormatCertificate(
+            derError: try FfiConverterString.read(from: &buf), 
+            pemError: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .HttpClientCreation(
+            error: try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .GetUrl(
+            msg: try FfiConverterString.read(from: &buf), 
+            statusCode: try FfiConverterOptionUInt16.read(from: &buf), 
+            details: try FfiConverterOptionString.read(from: &buf)
+            )
+        case 4: return .FailedToFormatUrl(
+            url: try FfiConverterString.read(from: &buf), 
+            msg: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HttpClientError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .FailedToFormatCertificate(derError,pemError):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(derError, into: &buf)
+            FfiConverterString.write(pemError, into: &buf)
+            
+        
+        case let .HttpClientCreation(error):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(error, into: &buf)
+            
+        
+        case let .GetUrl(msg,statusCode,details):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(msg, into: &buf)
+            FfiConverterOptionUInt16.write(statusCode, into: &buf)
+            FfiConverterOptionString.write(details, into: &buf)
+            
+        
+        case let .FailedToFormatUrl(url,msg):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(msg, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpClientError_lift(_ buf: RustBuffer) throws -> HttpClientError {
+    return try FfiConverterTypeHttpClientError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHttpClientError_lower(_ value: HttpClientError) -> RustBuffer {
+    return FfiConverterTypeHttpClientError.lower(value)
+}
+
+
+public 
 enum HumanQrGrantLoginError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
@@ -38087,6 +40996,166 @@ public func FfiConverterTypeInviteAvatars_lower(_ value: InviteAvatars) -> RustB
 
 
 /**
+ * The room invite permissions that can be set.
+ */
+
+public enum InvitePermissionAction: Equatable, Hashable {
+    
+    /**
+     * Allow room invitations.
+     */
+    case allow
+    /**
+     * Block all room invitations.
+     */
+    case block
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension InvitePermissionAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInvitePermissionAction: FfiConverterRustBuffer {
+    typealias SwiftType = InvitePermissionAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InvitePermissionAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .allow
+        
+        case 2: return .block
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InvitePermissionAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .allow:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .block:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInvitePermissionAction_lift(_ buf: RustBuffer) throws -> InvitePermissionAction {
+    return try FfiConverterTypeInvitePermissionAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInvitePermissionAction_lower(_ value: InvitePermissionAction) -> RustBuffer {
+    return FfiConverterTypeInvitePermissionAction.lower(value)
+}
+
+
+
+/**
+ * The current room invite permission state.
+ */
+
+public enum InvitePermissionState: Equatable, Hashable {
+    
+    /**
+     * No default restriction on room invitations.
+     */
+    case unrestricted
+    /**
+     * All room invitations are blocked.
+     */
+    case block
+    /**
+     * An invite permission not supported by the SDK.
+     */
+    case unsupported
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension InvitePermissionState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInvitePermissionState: FfiConverterRustBuffer {
+    typealias SwiftType = InvitePermissionState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InvitePermissionState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unrestricted
+        
+        case 2: return .block
+        
+        case 3: return .unsupported
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InvitePermissionState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unrestricted:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .block:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInvitePermissionState_lift(_ buf: RustBuffer) throws -> InvitePermissionState {
+    return try FfiConverterTypeInvitePermissionState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInvitePermissionState_lower(_ value: InvitePermissionState) -> RustBuffer {
+    return FfiConverterTypeInvitePermissionState.lower(value)
+}
+
+
+
+/**
  * The rule used for users wishing to join this room.
  */
 
@@ -38405,7 +41474,7 @@ public enum LatestEventValue {
     case none
     case remote(timestamp: Timestamp, sender: String, isOwn: Bool, profile: ProfileDetails, content: TimelineItemContent
     )
-    case remoteInvite(timestamp: Timestamp, inviter: String?, inviterProfile: ProfileDetails
+    case remoteInvite(inviter: String?, inviterProfile: ProfileDetails
     )
     case local(timestamp: Timestamp, sender: String, profile: ProfileDetails, content: TimelineItemContent, state: LatestEventValueLocalState
     )
@@ -38435,7 +41504,7 @@ public struct FfiConverterTypeLatestEventValue: FfiConverterRustBuffer {
         case 2: return .remote(timestamp: try FfiConverterTypeTimestamp.read(from: &buf), sender: try FfiConverterString.read(from: &buf), isOwn: try FfiConverterBool.read(from: &buf), profile: try FfiConverterTypeProfileDetails.read(from: &buf), content: try FfiConverterTypeTimelineItemContent.read(from: &buf)
         )
         
-        case 3: return .remoteInvite(timestamp: try FfiConverterTypeTimestamp.read(from: &buf), inviter: try FfiConverterOptionString.read(from: &buf), inviterProfile: try FfiConverterTypeProfileDetails.read(from: &buf)
+        case 3: return .remoteInvite(inviter: try FfiConverterOptionString.read(from: &buf), inviterProfile: try FfiConverterTypeProfileDetails.read(from: &buf)
         )
         
         case 4: return .local(timestamp: try FfiConverterTypeTimestamp.read(from: &buf), sender: try FfiConverterString.read(from: &buf), profile: try FfiConverterTypeProfileDetails.read(from: &buf), content: try FfiConverterTypeTimelineItemContent.read(from: &buf), state: try FfiConverterTypeLatestEventValueLocalState.read(from: &buf)
@@ -38462,9 +41531,8 @@ public struct FfiConverterTypeLatestEventValue: FfiConverterRustBuffer {
             FfiConverterTypeTimelineItemContent.write(content, into: &buf)
             
         
-        case let .remoteInvite(timestamp,inviter,inviterProfile):
+        case let .remoteInvite(inviter,inviterProfile):
             writeInt(&buf, Int32(3))
-            FfiConverterTypeTimestamp.write(timestamp, into: &buf)
             FfiConverterOptionString.write(inviter, into: &buf)
             FfiConverterTypeProfileDetails.write(inviterProfile, into: &buf)
             
@@ -42750,7 +45818,7 @@ public func FfiConverterTypeReceiptThread_lower(_ value: ReceiptThread) -> RustB
 
 
 /**
- * A [`TimelineItem`](super::TimelineItem) that doesn't correspond to an event.
+ * A [`TimelineItem`] that doesn't correspond to an event.
  */
 
 public enum ReceiptType: Equatable, Hashable {
@@ -45333,12 +48401,31 @@ public func FfiConverterTypeRtcNotificationType_lower(_ value: RtcNotificationTy
 public enum RtcTransport: Equatable, Hashable {
     
     /**
-     * A LiveKit RTC transport.
+     * A LiveKit RTC transport with the `m.livekit` type, as defined in the
+     * merged state of MSC4195.
      */
     case liveKit(
         /**
-         * The URL of the LiveKit service.
-         */serviceUrl: String
+         * The WebSocket URL of the LiveKit SFU.
+         */url: String, 
+        /**
+         * The URL of the LiveKit JWT service.
+         *
+         * Deprecated in favor of `url`. Should only be used when backwards
+         * compatibility with older versions of MSC4195 is required.
+         */serviceUrl: String?
+    )
+    /**
+     * A LiveKit RTC transport with the legacy `livekit` type, used by
+     * implementations of earlier versions of MSC4195.
+     */
+    case legacyLiveKit(
+        /**
+         * The WebSocket URL of the LiveKit SFU.
+         */url: String?, 
+        /**
+         * The URL of the LiveKit JWT service.
+         */serviceUrl: String?
     )
     /**
      * A transport type the SDK doesn't know about, up for interpretation by
@@ -45374,10 +48461,13 @@ public struct FfiConverterTypeRtcTransport: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .liveKit(serviceUrl: try FfiConverterString.read(from: &buf)
+        case 1: return .liveKit(url: try FfiConverterString.read(from: &buf), serviceUrl: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 2: return .custom(transportType: try FfiConverterString.read(from: &buf), data: try FfiConverterString.read(from: &buf)
+        case 2: return .legacyLiveKit(url: try FfiConverterOptionString.read(from: &buf), serviceUrl: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 3: return .custom(transportType: try FfiConverterString.read(from: &buf), data: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -45388,13 +48478,20 @@ public struct FfiConverterTypeRtcTransport: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .liveKit(serviceUrl):
+        case let .liveKit(url,serviceUrl):
             writeInt(&buf, Int32(1))
-            FfiConverterString.write(serviceUrl, into: &buf)
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterOptionString.write(serviceUrl, into: &buf)
+            
+        
+        case let .legacyLiveKit(url,serviceUrl):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionString.write(url, into: &buf)
+            FfiConverterOptionString.write(serviceUrl, into: &buf)
             
         
         case let .custom(transportType,data):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(transportType, into: &buf)
             FfiConverterString.write(data, into: &buf)
             
@@ -46099,7 +49196,8 @@ public func FfiConverterTypeShieldState_lower(_ value: ShieldState) -> RustBuffe
 public enum SlidingSyncVersion: Equatable, Hashable {
     
     case none
-    case native
+    case unstable
+    case stable
 
 
 
@@ -46123,7 +49221,9 @@ public struct FfiConverterTypeSlidingSyncVersion: FfiConverterRustBuffer {
         
         case 1: return .none
         
-        case 2: return .native
+        case 2: return .unstable
+        
+        case 3: return .stable
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -46137,8 +49237,12 @@ public struct FfiConverterTypeSlidingSyncVersion: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .native:
+        case .unstable:
             writeInt(&buf, Int32(2))
+        
+        
+        case .stable:
+            writeInt(&buf, Int32(3))
         
         }
     }
@@ -46165,8 +49269,11 @@ public func FfiConverterTypeSlidingSyncVersion_lower(_ value: SlidingSyncVersion
 public enum SlidingSyncVersionBuilder: Equatable, Hashable {
     
     case none
-    case native
-    case discoverNative
+    case unstable
+    case stable
+    case discoverUnstable
+    case discoverStable
+    case discover
 
 
 
@@ -46190,9 +49297,15 @@ public struct FfiConverterTypeSlidingSyncVersionBuilder: FfiConverterRustBuffer 
         
         case 1: return .none
         
-        case 2: return .native
+        case 2: return .unstable
         
-        case 3: return .discoverNative
+        case 3: return .stable
+        
+        case 4: return .discoverUnstable
+        
+        case 5: return .discoverStable
+        
+        case 6: return .discover
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -46206,12 +49319,24 @@ public struct FfiConverterTypeSlidingSyncVersionBuilder: FfiConverterRustBuffer 
             writeInt(&buf, Int32(1))
         
         
-        case .native:
+        case .unstable:
             writeInt(&buf, Int32(2))
         
         
-        case .discoverNative:
+        case .stable:
             writeInt(&buf, Int32(3))
+        
+        
+        case .discoverUnstable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .discoverStable:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .discover:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -49927,6 +53052,141 @@ public func FfiConverterCallbackInterfaceDuplicateKeyUploadErrorListener_lower(_
 
 
 
+public protocol EffectiveRetentionListener: AnyObject, Sendable {
+    
+    func call(retention: RoomRetentionPolicy?) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceEffectiveRetentionListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceEffectiveRetentionListener = UniffiVTableCallbackInterfaceEffectiveRetentionListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceEffectiveRetentionListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface EffectiveRetentionListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceEffectiveRetentionListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface EffectiveRetentionListener: handle missing in uniffiClone")
+            }
+        },
+        call: { (
+            uniffiHandle: UInt64,
+            retention: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceEffectiveRetentionListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.call(
+                     retention: try FfiConverterOptionTypeRoomRetentionPolicy.lift(retention)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceEffectiveRetentionListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceEffectiveRetentionListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitEffectiveRetentionListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_effectiveretentionlistener(UniffiCallbackInterfaceEffectiveRetentionListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceEffectiveRetentionListener {
+    fileprivate static let handleMap = UniffiHandleMap<EffectiveRetentionListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceEffectiveRetentionListener : FfiConverter {
+    typealias SwiftType = EffectiveRetentionListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceEffectiveRetentionListener_lift(_ handle: UInt64) throws -> EffectiveRetentionListener {
+    return try FfiConverterCallbackInterfaceEffectiveRetentionListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceEffectiveRetentionListener_lower(_ v: EffectiveRetentionListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceEffectiveRetentionListener.lower(v)
+}
+
+
+
+
 public protocol EnableRecoveryProgressListener: AnyObject, Sendable {
     
     func onUpdate(status: EnableRecoveryProgress) 
@@ -50057,6 +53317,141 @@ public func FfiConverterCallbackInterfaceEnableRecoveryProgressListener_lift(_ h
 #endif
 public func FfiConverterCallbackInterfaceEnableRecoveryProgressListener_lower(_ v: EnableRecoveryProgressListener) -> UInt64 {
     return FfiConverterCallbackInterfaceEnableRecoveryProgressListener.lower(v)
+}
+
+
+
+
+public protocol FullyReadEventIdListener: AnyObject, Sendable {
+    
+    func onUpdate(eventId: String?) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceFullyReadEventIdListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceFullyReadEventIdListener = UniffiVTableCallbackInterfaceFullyReadEventIdListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceFullyReadEventIdListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface FullyReadEventIdListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceFullyReadEventIdListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface FullyReadEventIdListener: handle missing in uniffiClone")
+            }
+        },
+        onUpdate: { (
+            uniffiHandle: UInt64,
+            eventId: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceFullyReadEventIdListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onUpdate(
+                     eventId: try FfiConverterOptionString.lift(eventId)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceFullyReadEventIdListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceFullyReadEventIdListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitFullyReadEventIdListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_fullyreadeventidlistener(UniffiCallbackInterfaceFullyReadEventIdListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceFullyReadEventIdListener {
+    fileprivate static let handleMap = UniffiHandleMap<FullyReadEventIdListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceFullyReadEventIdListener : FfiConverter {
+    typealias SwiftType = FullyReadEventIdListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceFullyReadEventIdListener_lift(_ handle: UInt64) throws -> FullyReadEventIdListener {
+    return try FfiConverterCallbackInterfaceFullyReadEventIdListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceFullyReadEventIdListener_lower(_ v: FullyReadEventIdListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceFullyReadEventIdListener.lower(v)
 }
 
 
@@ -50732,6 +54127,141 @@ public func FfiConverterCallbackInterfaceIgnoredUsersListener_lift(_ handle: UIn
 #endif
 public func FfiConverterCallbackInterfaceIgnoredUsersListener_lower(_ v: IgnoredUsersListener) -> UInt64 {
     return FfiConverterCallbackInterfaceIgnoredUsersListener.lower(v)
+}
+
+
+
+
+public protocol InvitePermissionListener: AnyObject, Sendable {
+    
+    func onChange(invitePermission: InvitePermissionState) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceInvitePermissionListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceInvitePermissionListener = UniffiVTableCallbackInterfaceInvitePermissionListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceInvitePermissionListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface InvitePermissionListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceInvitePermissionListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface InvitePermissionListener: handle missing in uniffiClone")
+            }
+        },
+        onChange: { (
+            uniffiHandle: UInt64,
+            invitePermission: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceInvitePermissionListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onChange(
+                     invitePermission: try FfiConverterTypeInvitePermissionState_lift(invitePermission)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceInvitePermissionListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceInvitePermissionListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitInvitePermissionListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_invitepermissionlistener(UniffiCallbackInterfaceInvitePermissionListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceInvitePermissionListener {
+    fileprivate static let handleMap = UniffiHandleMap<InvitePermissionListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceInvitePermissionListener : FfiConverter {
+    typealias SwiftType = InvitePermissionListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceInvitePermissionListener_lift(_ handle: UInt64) throws -> InvitePermissionListener {
+    return try FfiConverterCallbackInterfaceInvitePermissionListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceInvitePermissionListener_lower(_ v: InvitePermissionListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceInvitePermissionListener.lower(v)
 }
 
 
@@ -52923,6 +56453,143 @@ public func FfiConverterCallbackInterfaceRoomListServiceSyncIndicatorListener_lo
 
 
 /**
+ * A listener for the updates of a room's members, registered with
+ * [`Room::subscribe_to_members_updates`].
+ */
+public protocol RoomMembersUpdatesListener: AnyObject, Sendable {
+    
+    func onUpdate() 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceRoomMembersUpdatesListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceRoomMembersUpdatesListener = UniffiVTableCallbackInterfaceRoomMembersUpdatesListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceRoomMembersUpdatesListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface RoomMembersUpdatesListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceRoomMembersUpdatesListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface RoomMembersUpdatesListener: handle missing in uniffiClone")
+            }
+        },
+        onUpdate: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceRoomMembersUpdatesListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onUpdate(
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceRoomMembersUpdatesListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceRoomMembersUpdatesListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitRoomMembersUpdatesListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_roommembersupdateslistener(UniffiCallbackInterfaceRoomMembersUpdatesListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceRoomMembersUpdatesListener {
+    fileprivate static let handleMap = UniffiHandleMap<RoomMembersUpdatesListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceRoomMembersUpdatesListener : FfiConverter {
+    typealias SwiftType = RoomMembersUpdatesListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceRoomMembersUpdatesListener_lift(_ handle: UInt64) throws -> RoomMembersUpdatesListener {
+    return try FfiConverterCallbackInterfaceRoomMembersUpdatesListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceRoomMembersUpdatesListener_lower(_ v: RoomMembersUpdatesListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceRoomMembersUpdatesListener.lower(v)
+}
+
+
+
+
+/**
  * A listener for the message-like events of a single type, registered with
  * [`Room::subscribe_to_message_like_events`].
  */
@@ -53903,6 +57570,9 @@ public protocol SessionVerificationControllerDelegate: AnyObject, Sendable {
     
     func didReceiveVerificationRequest(details: SessionVerificationRequestDetails) 
     
+    /**
+     * The other side accepted a verification request we sent.
+     */
     func didAcceptVerificationRequest() 
     
     func didStartSasVerification() 
@@ -55968,6 +59638,145 @@ public func FfiConverterCallbackInterfaceToDeviceMessageListener_lower(_ v: ToDe
 
 
 
+/**
+ * A callback interface for receiving updates of the total unread notification
+ * count.
+ */
+public protocol TotalUnreadNotificationsListener: AnyObject, Sendable {
+    
+    func onUpdate(count: UInt64) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTotalUnreadNotificationsListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTotalUnreadNotificationsListener = UniffiVTableCallbackInterfaceTotalUnreadNotificationsListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceTotalUnreadNotificationsListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TotalUnreadNotificationsListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceTotalUnreadNotificationsListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TotalUnreadNotificationsListener: handle missing in uniffiClone")
+            }
+        },
+        onUpdate: { (
+            uniffiHandle: UInt64,
+            count: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceTotalUnreadNotificationsListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onUpdate(
+                     count: try FfiConverterUInt64.lift(count)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTotalUnreadNotificationsListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTotalUnreadNotificationsListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTotalUnreadNotificationsListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_totalunreadnotificationslistener(UniffiCallbackInterfaceTotalUnreadNotificationsListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceTotalUnreadNotificationsListener {
+    fileprivate static let handleMap = UniffiHandleMap<TotalUnreadNotificationsListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceTotalUnreadNotificationsListener : FfiConverter {
+    typealias SwiftType = TotalUnreadNotificationsListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceTotalUnreadNotificationsListener_lift(_ handle: UInt64) throws -> TotalUnreadNotificationsListener {
+    return try FfiConverterCallbackInterfaceTotalUnreadNotificationsListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceTotalUnreadNotificationsListener_lower(_ v: TotalUnreadNotificationsListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceTotalUnreadNotificationsListener.lower(v)
+}
+
+
+
+
 public protocol TypingNotificationsListener: AnyObject, Sendable {
     
     func call(typingUserIds: [String]) 
@@ -56934,6 +60743,30 @@ fileprivate struct FfiConverterOptionTypeRoomPowerLevels: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSecretStorageKey: FfiConverterRustBuffer {
+    typealias SwiftType = SecretStorageKey?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSecretStorageKey.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSecretStorageKey.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSendHandle: FfiConverterRustBuffer {
     typealias SwiftType = SendHandle?
 
@@ -57558,6 +61391,30 @@ fileprivate struct FfiConverterOptionTypePredecessorRoom: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeRequestConfigOverride: FfiConverterRustBuffer {
+    typealias SwiftType = RequestConfigOverride?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRequestConfigOverride.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRequestConfigOverride.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeResolvedRoomAlias: FfiConverterRustBuffer {
     typealias SwiftType = ResolvedRoomAlias?
 
@@ -57574,6 +61431,54 @@ fileprivate struct FfiConverterOptionTypeResolvedRoomAlias: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeResolvedRoomAlias.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRetentionConfiguration: FfiConverterRustBuffer {
+    typealias SwiftType = RetentionConfiguration?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRetentionConfiguration.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRetentionConfiguration.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRetentionLifetimeLimits: FfiConverterRustBuffer {
+    typealias SwiftType = RetentionLifetimeLimits?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRetentionLifetimeLimits.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRetentionLifetimeLimits.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -57622,6 +61527,30 @@ fileprivate struct FfiConverterOptionTypeRoomMemberWithSenderInfo: FfiConverterR
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRoomMemberWithSenderInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRoomRetentionPolicy: FfiConverterRustBuffer {
+    typealias SwiftType = RoomRetentionPolicy?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRoomRetentionPolicy.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRoomRetentionPolicy.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -58590,6 +62519,30 @@ fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceTypeHttpCertificate: FfiConverterRustBuffer {
+    typealias SwiftType = [HttpCertificate]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeHttpCertificate.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeHttpCertificate.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionSequenceTypeRoomHero: FfiConverterRustBuffer {
     typealias SwiftType = [RoomHero]?
 
@@ -58857,23 +62810,23 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
-    typealias SwiftType = [Data]
+fileprivate struct FfiConverterSequenceTypeHttpCertificate: FfiConverterRustBuffer {
+    typealias SwiftType = [HttpCertificate]
 
-    public static func write(_ value: [Data], into buf: inout [UInt8]) {
+    public static func write(_ value: [HttpCertificate], into buf: inout [UInt8]) {
         let len = Int32(value.count)
         writeInt(&buf, len)
         for item in value {
-            FfiConverterData.write(item, into: &buf)
+            FfiConverterTypeHttpCertificate.write(item, into: &buf)
         }
     }
 
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Data] {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HttpCertificate] {
         let len: Int32 = try readInt(&buf)
-        var seq = [Data]()
+        var seq = [HttpCertificate]()
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
-            seq.append(try FfiConverterData.read(from: &buf))
+            seq.append(try FfiConverterTypeHttpCertificate.read(from: &buf))
         }
         return seq
     }
@@ -59074,6 +63027,56 @@ fileprivate struct FfiConverterSequenceTypeIdentityStatusChange: FfiConverterRus
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeIdentityStatusChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeImagePack: FfiConverterRustBuffer {
+    typealias SwiftType = [ImagePack]
+
+    public static func write(_ value: [ImagePack], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeImagePack.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ImagePack] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ImagePack]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeImagePack.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeImagePackImage: FfiConverterRustBuffer {
+    typealias SwiftType = [ImagePackImage]
+
+    public static func write(_ value: [ImagePackImage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeImagePackImage.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ImagePackImage] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ImagePackImage]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeImagePackImage.read(from: &buf))
         }
         return seq
     }
@@ -60362,6 +64365,32 @@ fileprivate struct FfiConverterDictionaryStringTypeReceipt: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterDictionaryStringTypeRoomRetentionPolicy: FfiConverterRustBuffer {
+    public static func write(_ value: [String: RoomRetentionPolicy], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterTypeRoomRetentionPolicy.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: RoomRetentionPolicy] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: RoomRetentionPolicy]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterTypeRoomRetentionPolicy.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterDictionaryStringTypeBatchNotificationResult: FfiConverterRustBuffer {
     public static func write(_ value: [String: BatchNotificationResult], into buf: inout [UInt8]) {
         let len = Int32(value.count)
@@ -60750,6 +64779,17 @@ public func logEvent(file: String, line: UInt32?, level: LogLevel, target: Strin
 }
 }
 /**
+ * Generates a `matrix:` URI permalink to the given room alias.
+ */
+public func matrixRoomAliasPermalink(roomAlias: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeClientError_lift) {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_func_matrix_room_alias_permalink(
+        FfiConverterString.lower(roomAlias),uniffiCallStatus
+    )
+})
+}
+/**
  * Generates a `matrix.to` permalink to the given room alias.
  */
 public func matrixToRoomAliasPermalink(roomAlias: String)throws  -> String  {
@@ -60793,6 +64833,17 @@ public func matrixToUserPermalink(userId: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeClientError_lift) {
         uniffiCallStatus in
     uniffi_matrix_sdk_ffi_fn_func_matrix_to_user_permalink(
+        FfiConverterString.lower(userId),uniffiCallStatus
+    )
+})
+}
+/**
+ * Generates a `matrix:` URI permalink to the given userID.
+ */
+public func matrixUserPermalink(userId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeClientError_lift) {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_func_matrix_user_permalink(
         FfiConverterString.lower(userId),uniffiCallStatus
     )
 })
@@ -61039,6 +65090,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_func_log_event() != 12580) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_func_matrix_room_alias_permalink() != 17020) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_func_matrix_to_room_alias_permalink() != 43825) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61049,6 +65103,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_func_matrix_to_user_permalink() != 3430) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_func_matrix_user_permalink() != 5996) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_func_suggested_power_level_for_role() != 18936) {
@@ -61147,7 +65204,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_can_deactivate_account() != 46985) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_clear_caches() != 12078) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_check_qr_grant_login_support() != 37820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_check_qr_login_support() != 9566) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_clear_caches() != 23784) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_clear_user_status() != 10577) {
@@ -61159,7 +65222,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_create_room() != 3492) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_custom_login_with_jwt() != 58183) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_custom_login_with_jwt() != 49997) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_deactivate_account() != 65060) {
@@ -61171,10 +65234,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_device_id() != 2605) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_disable_well_known_lookup() != 38090) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_disable_well_known_lookup() != 60091) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_discover_rtc_transports() != 38965) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_discover_rtc_transports() != 10355) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_display_name() != 13626) {
@@ -61195,6 +65258,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_fetch_media_preview_config() != 4594) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_fetch_presence() != 42748) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_fetch_retention_configuration() != 33686) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_cached_media_content() != 14083) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_cached_media_thumbnail() != 4797) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_dm_room() != 35770) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61204,19 +65279,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_invite_avatars_display_policy() != 15140) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_invite_permission() != 51899) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_max_media_upload_size() != 31461) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_content() != 13672) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_content() != 55500) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_file() != 46613) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_file() != 33194) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_preview_display_policy() != 54801) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_thumbnail() != 29416) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_media_thumbnail() != 39373) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_mutual_rooms() != 61044) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_notification_settings() != 23861) {
@@ -61243,10 +65324,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_store_sizes() != 7663) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_url() != 18890) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_url_preview() != 44378) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_get_url_preview() != 44378) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_has_encrypted_rooms() != 34305) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_homeserver() != 42423) {
@@ -61258,22 +65339,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_homeserver_login_details() != 50528) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_http_client() != 55331) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_ignore_user() != 35445) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_ignored_users() != 60744) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_livekit_rtc_supported() != 21068) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_livekit_rtc_supported() != 40384) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_login_with_qr_code_supported() != 48668) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_mutual_rooms_api_supported() != 18066) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_is_profiles_sliding_sync_extension_supported() != 2146) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_is_report_room_api_supported() != 26132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_report_user_api_supported() != 28240) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_is_room_alias_available() != 16005) {
@@ -61315,7 +65402,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_logout() != 12942) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_mark_all_rooms_as_read() != 2022) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_mark_all_rooms_as_read() != 58552) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_new_grant_login_with_qr_code_handler() != 23786) {
@@ -61336,6 +65423,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_observe_room_account_data_event() != 43975) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_observe_total_unread_notifications() != 58076) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_optimize_stores() != 24510) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61349,6 +65439,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_remove_avatar() != 31550) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_report_user() != 41669) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_request_openid_token() != 65329) {
@@ -61372,6 +65465,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_resume() != 61108) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_retention_configuration() != 44504) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_room_alias_exists() != 35828) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61379,6 +65475,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_rooms() != 64941) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_rtc_livekit_delegate_delayed_leave() != 64232) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_rtc_livekit_get_token() != 18096) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_run_search_backfill() != 15095) {
@@ -61417,6 +65519,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_set_invite_avatars_display_policy() != 45636) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_set_invite_permission() != 33188) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_set_media_preview_display_policy() != 58885) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61451,6 +65556,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_subscribe_to_ignored_users() != 43126) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_subscribe_to_invite_permission() != 16523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_subscribe_to_media_preview_config() != 2320) {
@@ -61492,6 +65600,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_unignore_user() != 28367) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_update_delayed_event() != 23725) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_upload_avatar() != 20638) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61501,7 +65612,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_url_for_combined_oauth() != 13534) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_url_for_oauth() != 57377) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_url_for_oauth() != 36282) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_user_id() != 42220) {
@@ -61510,13 +65621,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_user_id_server_name() != 46746) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_is_login_with_qr_code_supported() != 8824) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_add_recent_emoji() != 6775) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_get_recent_emojis() != 3907) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_client_search_service() != 4417) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_search_service() != 53836) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_homeservercapabilities_can_change_avatar() != 36643) {
@@ -61558,9 +65672,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_oauthissuedtokencustody_stage() != 36661) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_add_root_certificates() != 41491) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_auto_enable_backups() != 3029) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61582,12 +65693,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_disable_automatic_token_refresh() != 24815) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_disable_built_in_root_certificates() != 23450) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_disable_ssl_verification() != 59151) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_disable_well_known_lookup() != 23377) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -61603,10 +65708,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_homeserver_url() != 12248) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_in_memory_store() != 16792) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_http_settings() != 20257) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_proxy() != 37144) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_in_memory_store() != 16792) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_request_config() != 42730) {
@@ -61618,7 +65723,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_server_name() != 50140) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_server_name_from_user_id() != 2715) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_server_name_from_user_id() != 13243) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_server_name_or_homeserver_url() != 27197) {
@@ -61636,13 +65741,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_sqlite_store() != 59413) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_system_is_memory_constrained() != 25170) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_system_is_memory_constrained() != 9454) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_threads_enabled() != 10730) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_user_agent() != 33630) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_with_search_index_store() != 62704) {
@@ -61660,7 +65762,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_backup_state_listener() != 47643) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_create_dehydrated_device() != 40440) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_create_dehydrated_device() != 36404) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_curve25519_key() != 31520) {
@@ -61681,10 +65783,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_enable_backups() != 38908) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_enable_recovery() != 1090) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_enable_recovery() != 48489) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_has_devices_to_verify_against() != 53568) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_export_room_keys() != 16968) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_has_devices_to_verify_against() != 40096) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_import_room_keys() != 56192) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_import_secrets_bundle() != 51946) {
@@ -61720,7 +65828,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_reset_recovery_key() != 28581) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_start_dehydrated_devices() != 2412) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_start_dehydrated_devices() != 10913) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_stop_dehydrated_devices() != 55485) {
@@ -61748,6 +65856,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_identityresethandle_reset() != 30627) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_secretstoragekey_to_base58() != 26990) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_secretsbundlewithuserid_contains_backup_key() != 13305) {
@@ -61784,6 +65895,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_timelineevent_timestamp() != 4201) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_httpclient_get_url() != 52748) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_livelocationsobserver_subscribe() != 22247) {
@@ -62089,6 +66203,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_room_mark_as_read() != 21259) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_matrix_event_permalink() != 28569) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_matrix_permalink() != 33810) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_matrix_to_event_permalink() != 63905) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62108,6 +66228,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_members() != 57063) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_members_fetching_global_profiles() != 13248) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_members_no_sync() != 18379) {
@@ -62158,13 +66281,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_room_send_live_location() != 29293) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_raw() != 29137) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_raw() != 31612) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_single_receipt() != 44071) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_single_receipt() != 58972) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_state_event_raw() != 54069) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_state_event_raw() != 50352) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_set_is_favourite() != 17735) {
@@ -62200,10 +66323,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_call_decline_events() != 41573) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_effective_retention() != 1581) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_identity_status_changes() != 7209) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_knock_requests() != 30200) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_members_updates() != 43909) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_room_info_updates() != 21243) {
@@ -62263,10 +66392,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_room_withdraw_verification_and_resend() != 56581) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_delayed_event() != 7176) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_delayed_state_event() != 26141) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_sticky_delayed_event() != 20506) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_available_image_packs() != 23273) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_room_image_packs() != 17331) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_subscribe_to_message_like_events() != 31308) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_sticky_raw() != 20102) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_room_send_sticky_raw() != 12025) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_room_sticky_events() != 3124) {
@@ -62575,9 +66719,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_sqlitestorebuilder_pool_max_size() != 11712) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_sqlitestorebuilder_system_is_memory_constrained() != 13762) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_matrix_sdk_ffi_checksum_method_syncservice_expire_sessions() != 7864) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62674,6 +66815,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_fetch_members() != 39770) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_timeline_fully_read_event_id() != 508) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_get_event_timeline_item_by_event_id() != 43047) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62731,6 +66875,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_send_reply() != 37856) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_timeline_send_sticker() != 48023) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_send_video() != 46403) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62741,6 +66888,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_subscribe_to_back_pagination_status() != 61171) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_timeline_subscribe_to_fully_read_event_id() != 62580) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_timeline_toggle_reaction() != 3610) {
@@ -62818,10 +66968,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_constructor_contentscanner_new() != 51327) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_constructor_secretstoragekey_new() != 59636) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_constructor_secretstoragekey_new_from_passphrase() != 43240) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_constructor_secretsbundlewithuserid_from_database() != 44628) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_constructor_secretsbundlewithuserid_from_str() != 25880) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_constructor_httpcertificate_from_bytes() != 20595) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_constructor_httpclient_from_settings() != 47939) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_constructor_passwordstrengthestimator_new() != 13036) {
@@ -62878,6 +67040,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_ignoreduserslistener_call() != 45390) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_invitepermissionlistener_on_change() != 36582) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_mediapreviewconfiglistener_on_change() != 65101) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62900,6 +67065,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_todevicemessagelistener_on_message() != 17223) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_totalunreadnotificationslistener_on_update() != 47437) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_backupstatelistener_on_update() != 3556) {
@@ -62941,6 +67109,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_calldeclinelistener_call() != 13036) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_effectiveretentionlistener_call() != 44051) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_identitystatuschangelistener_call() != 45143) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -62948,6 +67119,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_roominfolistener_call() != 26634) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_roommembersupdateslistener_on_update() != 10141) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_roomstateeventslistener_on_update() != 57215) {
@@ -62989,7 +67163,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_sessionverificationcontrollerdelegate_did_receive_verification_request() != 4653) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_matrix_sdk_ffi_checksum_method_sessionverificationcontrollerdelegate_did_accept_verification_request() != 61041) {
+    if (uniffi_matrix_sdk_ffi_checksum_method_sessionverificationcontrollerdelegate_did_accept_verification_request() != 14352) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_sessionverificationcontrollerdelegate_did_start_sas_verification() != 12348) {
@@ -63028,6 +67202,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_synclistenerv2_on_update() != 8562) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_fullyreadeventidlistener_on_update() != 2105) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_paginationstatuslistener_on_update() != 28733) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -63059,12 +67236,15 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitClientSessionDelegate()
     uniffiCallbackInitDehydratedDeviceEventListener()
     uniffiCallbackInitDuplicateKeyUploadErrorListener()
+    uniffiCallbackInitEffectiveRetentionListener()
     uniffiCallbackInitEnableRecoveryProgressListener()
+    uniffiCallbackInitFullyReadEventIdListener()
     uniffiCallbackInitGeneratedQrLoginProgressListener()
     uniffiCallbackInitGrantGeneratedQrLoginProgressListener()
     uniffiCallbackInitGrantQrLoginProgressListener()
     uniffiCallbackInitIdentityStatusChangeListener()
     uniffiCallbackInitIgnoredUsersListener()
+    uniffiCallbackInitInvitePermissionListener()
     uniffiCallbackInitKnockRequestsListener()
     uniffiCallbackInitLiveLocationsListener()
     uniffiCallbackInitMediaPreviewConfigListener()
@@ -63081,6 +67261,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitRoomListLoadingStateListener()
     uniffiCallbackInitRoomListServiceStateListener()
     uniffiCallbackInitRoomListServiceSyncIndicatorListener()
+    uniffiCallbackInitRoomMembersUpdatesListener()
     uniffiCallbackInitRoomMessageLikeEventsListener()
     uniffiCallbackInitRoomStateEventsListener()
     uniffiCallbackInitSearchServicePaginationStateListener()
@@ -63102,6 +67283,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitThreadListPaginationStateListener()
     uniffiCallbackInitTimelineListener()
     uniffiCallbackInitToDeviceMessageListener()
+    uniffiCallbackInitTotalUnreadNotificationsListener()
     uniffiCallbackInitTypingNotificationsListener()
     uniffiCallbackInitUnableToDecryptDelegate()
     uniffiCallbackInitVerificationStateListener()

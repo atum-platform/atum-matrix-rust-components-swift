@@ -1,9 +1,9 @@
 {
-  "distributionInputRevision": "a1b6af8416ef94ecec8b46eb99d7cc161c5f54a9",
-  "upstreamRevision": "97a1589b70bd122c1d66e0d68ea008d8554076a5",
+  "distributionInputRevision": "f4e8cef09599c1d35b13c7ebf6e96fbfc438f899",
+  "upstreamRevision": "997dd25af8db25ae7464a55f9bef20052bfb8185",
   "patchSHA256": {
-    "atum-phone.patch": "d7b68182ed249fbc27b0993eedd7390c389ad844a121172727d34284b9247694",
-    "atum-oauth-custody.patch": "1284aab91929ae29f142db407e9666c022f47f6b80436ebacd48000ba106cf6a"
+    "atum-phone.patch": "c5bd3ac4a67f224c669dd80478ed3dd7a90f26222f153932f32b251bb99a1ad8",
+    "atum-oauth-custody.patch": "88380e0c24c68f7e691118cee6f8c9468ef0b451493b0ad0f6c11072f5bc4dbb"
   },
   "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
   "xcode": "Xcode 26.6\nBuild version 17F113",
@@ -12,14 +12,14 @@
     "aarch64-apple-ios-sim"
   ],
   "swiftSimulatorLink": "passed",
-  "zipSHA256": "2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f",
+  "zipSHA256": "4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519",
   "generatedSwiftSHA256": {
-    "matrix_sdk.swift": "630bf4cc8e529c67f48628769b233b01c3348f358f68054f243772ab40e942d3",
+    "matrix_sdk.swift": "25778556be762705c7b326de855441ca824dd3d097e67629139ea700cfa2fe60",
     "matrix_sdk_base.swift": "89dd8ec013e0d397071472e81990e65a74290d754fcb140c7a723a4e865da3c8",
     "matrix_sdk_common.swift": "0f6bf9e98bd74c8d178c4102046d1d0e1c3822d68331b5ce9e222433206781f4",
     "matrix_sdk_contentscanner.swift": "61acddd004bdac0fc6a496e806652491218fa2961f93ff33503ac26bee5bd5e5",
-    "matrix_sdk_crypto.swift": "02b662f54e12ea618a856396e3aef749eac93706dc9d6af612d64deec1f68324",
-    "matrix_sdk_ffi.swift": "d29c240059f54393725c865f37f3027bbe87902d13b9b309e5c8afe9eb4f9dce",
+    "matrix_sdk_crypto.swift": "799f3f9eb43968157907b429dc20f5bacb9b11d5d6acc58db5b47d9d131e7af1",
+    "matrix_sdk_ffi.swift": "08ce97b78add4fde815a2adf639745342d567329de2807f9666099ad3cdcf900",
     "matrix_sdk_sqlite.swift": "9d9f94afa6313dc2a62ba19b37bfb502bba0021146fbf0f3bb7118eaa6bf2cf1",
     "matrix_sdk_ui.swift": "e23c4e02c41d934016a8e998714340ef630d896fd8b004e7facf5423168db8d2",
     "ruma_events.swift": "e916f5df83a84e45a758738cbde941599ddec4f1314863e3cec174c8e5e5796c"

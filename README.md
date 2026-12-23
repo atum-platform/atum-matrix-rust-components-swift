@@ -21,7 +21,7 @@ use the upstream package.
 | `26.10.15-atum.3-rc1` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `fd53dd1fed3a380fba0455b26d762deaaa058910e42b5156e4cdb7266a8df652` |
 | `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
 | `26.10.15-atum.3-rc3` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f` |
-| `26.12.17-atum.1` (staged) | `26.12.17` | `997dd25af8db25ae7464a55f9bef20052bfb8185` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
+| `26.12.17-atum.1` | `26.12.17` | `997dd25af8db25ae7464a55f9bef20052bfb8185` | iOS 26 arm64 device + arm64 simulator | `4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.
@@ -69,3 +69,7 @@ integration branch publishes a matched prerelease after its checks pass.
 ## RC3 hosted verification
 
 Matrix OAuth unit tests and the iOS arm64 simulator link passed in [Actions](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/47089027899). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is 2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f.
+
+## 26.12.17-atum.1 hosted verification
+
+Matrix Rust unit and integration tests and the iOS arm64 simulator link passed in [Actions](https://github.com/atum-platform/atum-matrix-rust-components-swift/actions/runs/51256102983). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is 4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519.
