@@ -60,16 +60,27 @@ def main(source, bundle):
     phone_patch = ROOT / "patches/atum-phone.patch"
     if sha256(phone_patch) != manifest["patchSHA256"]:
         raise ValueError("patches/atum-phone.patch digest does not match patches/source.json")
+    if sha256(source / "LICENSE") != manifest["licenseSHA256"]:
+        raise ValueError("Unexpected upstream license")
+
+    def verify_files(key):
+        for path, expected in manifest[key].items():
+            if sha256(source / path) != expected:
+                raise ValueError(f"{key} mismatch for {path}")
 
     patches = [
         phone_patch,
         ROOT / "patches/atum-oauth-custody.patch",
     ]
+    verify_files("preimageSHA256")
     subprocess.run(["git", "apply", *patches], cwd=source, check=True)
+    verify_files("patchedSHA256")
 
     # Pin the upstream xtask Swift build to the exact locked toolchain.
     xtask = source / "xtask/src/swift.rs"
     xtask.write_text(rewrite_xtask_swift(xtask.read_text(), rust))
+    if bundle is None:
+        return
 
     bundle.mkdir()
     with TemporaryDirectory(dir=bundle.parent) as temporary:
@@ -82,6 +93,9 @@ def main(source, bundle):
         for target in TARGETS:
             command.extend(("--target", target))
         subprocess.run(command, cwd=source, check=True)
+        # UniFFI also runs cargo metadata internally, outside the locked build commands.
+        subprocess.run(["git", "diff", "--exit-code", "HEAD", "--", "Cargo.lock"],
+                       cwd=source, check=True)
 
         xcframework = stage / FRAMEWORK
         slices = plistlib.loads((xcframework / "Info.plist").read_bytes())["AvailableLibraries"]
@@ -164,4 +178,5 @@ def main(source, bundle):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve())
+    main(Path(sys.argv[1]).resolve(strict=True),
+         None if sys.argv[2] == "--prepare-only" else Path(sys.argv[2]).resolve())

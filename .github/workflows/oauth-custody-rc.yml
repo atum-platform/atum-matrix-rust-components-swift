@@ -42,17 +42,22 @@ jobs:
           ref: 997dd25af8db25ae7464a55f9bef20052bfb8185
           path: rust-source
           persist-credentials: false
-      - name: Run patched Matrix Rust SDK unit tests
+      - name: Run patched Matrix Rust SDK unit and integration tests
         run: |
+          test "$(grep -Fc RC_CHECKSUM_PENDING README.md)" = 1
+          grep -F "| \`$RC_TAG\` (staged) |" README.md | grep -Fq RC_CHECKSUM_PENDING
+          python3 scripts/build-oauth-custody-rc.py rust-source --prepare-only
           rustup toolchain install "$RUST_VERSION" --profile minimal
-          git -C rust-source apply "$PWD/patches/atum-phone.patch" "$PWD/patches/atum-oauth-custody.patch"
           cd rust-source
-          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --lib authentication::oauth::tests
-          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --lib error::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --lib authentication::oauth::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --lib error::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --test integration send_queue::test_media_upload_retry_with_proxy_52x_status_codes
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --lib room_list_service::tests
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --test integration room_list_service::
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ffi --lib room::tests
 
   ios-build:
+    needs: rust-tests
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/release/26.12.17-atum.1'
     runs-on: macos-26
     timeout-minutes: 150
@@ -102,16 +107,17 @@ jobs:
           checksum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
           test "$checksum" = "$(jq -er .zipSHA256 "$receipt")"
           test "$GITHUB_SHA" = "$(jq -er .distributionInputRevision "$receipt")"
-          test -z "$(git ls-remote --tags origin "refs/tags/$RC_TAG")"
+          existing_tag="$(git ls-remote --tags origin "refs/tags/$RC_TAG")"
+          test -z "$existing_tag"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           cp "$bundle/Sources/MatrixRustSDK/"*.swift Sources/MatrixRustSDK/
           cp "$bundle/Package.swift" Package.swift
           cp "$receipt" patches/atum-oauth-custody-build-receipt.json
-          sed -i "s/RC_CHECKSUM_PENDING/$checksum/; /$RC_TAG/s/ (staged)//" README.md
-          grep -q "$checksum" README.md
-          ! grep -q "RC_CHECKSUM_PENDING" README.md
-          printf '\n## %s hosted verification\n\nMatrix Rust unit tests (`matrix-sdk`, `matrix-sdk-ui`, `matrix-sdk-ffi`) and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
+          sed -i -e "/RC_CHECKSUM_PENDING/ { s/RC_CHECKSUM_PENDING/$checksum/; s/ (staged)//; }" README.md
+          grep -F "| \`$RC_TAG\` |" README.md | grep -Fq "$checksum"
+          if grep -Fq RC_CHECKSUM_PENDING README.md; then exit 1; fi
+          printf '\n## %s hosted verification\n\nMatrix Rust unit and integration tests and the iOS arm64 simulator link passed in [Actions](%s). The archive contains arm64 device and arm64 simulator libraries. Archive SHA-256 is %s.\n' \
             "$RC_TAG" "$run_url" "$checksum" >> README.md
           git diff --check
           git add Package.swift README.md Sources/MatrixRustSDK patches/atum-oauth-custody-build-receipt.json
