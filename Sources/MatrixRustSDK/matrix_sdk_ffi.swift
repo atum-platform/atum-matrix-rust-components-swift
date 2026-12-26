@@ -884,6 +884,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func accountUrl(action: AccountManagementAction?) async throws  -> String?
     
     /**
+     * Call after admission proof, before publishing the live client.
+     */
+    func activateExternalOauthRefresh() throws 
+    
+    /**
      * Find all sliding sync versions that are available.
      *
      * Be careful: This method may hit the store and will send new requests for
@@ -1609,6 +1614,11 @@ public protocol ClientProtocol: AnyObject, Sendable {
     func retentionConfiguration() async throws  -> RetentionConfiguration?
     
     /**
+     * Fence in-flight results synchronously before yielding to teardown.
+     */
+    func retireExternalOauthRefresh() 
+    
+    /**
      * Checks if a room alias exists in the current homeserver.
      */
     func roomAliasExists(roomAlias: String) async throws  -> Bool
@@ -2153,6 +2163,17 @@ open func accountUrl(action: AccountManagementAction?)async throws  -> String?  
             liftFunc: FfiConverterOptionString.lift,
             errorHandler: FfiConverterTypeClientError_lift
         )
+}
+    
+    /**
+     * Call after admission proof, before publishing the live client.
+     */
+open func activateExternalOauthRefresh()throws   {try rustCallWithError(FfiConverterTypeOAuthError_lift) {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_client_activate_external_oauth_refresh(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -4081,6 +4102,17 @@ open func retentionConfiguration()async throws  -> RetentionConfiguration?  {
 }
     
     /**
+     * Fence in-flight results synchronously before yielding to teardown.
+     */
+open func retireExternalOauthRefresh()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_client_retire_external_oauth_refresh(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Checks if a room alias exists in the current homeserver.
      */
 open func roomAliasExists(roomAlias: String)async throws  -> Bool  {
@@ -5382,6 +5414,11 @@ public protocol ClientBuilderProtocol: AnyObject, Sendable {
      */
     func sessionPaths(dataPath: String, cachePath: String)  -> ClientBuilder
     
+    /**
+     * Route automatic OAuth refresh exclusively through this custodian.
+     */
+    func setOauthTokenRefresher(refresher: OAuthTokenRefresher)  -> ClientBuilder
+    
     func setSessionDelegate(sessionDelegate: ClientSessionDelegate)  -> ClientBuilder
     
     func slidingSyncVersionBuilder(versionBuilder: SlidingSyncVersionBuilder)  -> ClientBuilder
@@ -5812,6 +5849,19 @@ open func sessionPaths(dataPath: String, cachePath: String) -> ClientBuilder  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(dataPath),
         FfiConverterString.lower(cachePath),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Route automatic OAuth refresh exclusively through this custodian.
+     */
+open func setOauthTokenRefresher(refresher: OAuthTokenRefresher) -> ClientBuilder  {
+    return try!  FfiConverterTypeClientBuilder_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_matrix_sdk_ffi_fn_method_clientbuilder_set_oauth_token_refresher(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeOAuthTokenRefresher_lower(refresher),uniffiCallStatus
     )
 })
 }
@@ -11716,6 +11766,238 @@ public func FfiConverterTypeOAuthIssuedTokenCustody_lift(_ handle: UInt64) throw
 #endif
 public func FfiConverterTypeOAuthIssuedTokenCustody_lower(_ value: OAuthIssuedTokenCustody) -> UInt64 {
     return FfiConverterTypeOAuthIssuedTokenCustody.lower(value)
+}
+
+
+
+
+
+
+/**
+ * An external custodian. Do not re-enter authenticated SDK APIs from refresh.
+ */
+public protocol OAuthTokenRefresher: AnyObject, Sendable {
+    
+    func refresh(userId: String, rejectedAccessToken: String) async throws  -> OAuthTokenRefreshOutcome
+    
+}
+/**
+ * An external custodian. Do not re-enter authenticated SDK APIs from refresh.
+ */
+open class OAuthTokenRefresherImpl: OAuthTokenRefresher, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_matrix_sdk_ffi_fn_clone_oauthtokenrefresher(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_matrix_sdk_ffi_fn_free_oauthtokenrefresher(handle, $0) }
+    }
+
+    
+
+    
+open func refresh(userId: String, rejectedAccessToken: String)async throws  -> OAuthTokenRefreshOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_oauthtokenrefresher_refresh(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(userId),FfiConverterString.lower(rejectedAccessToken)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeOAuthTokenRefreshOutcome_lift,
+            errorHandler: FfiConverterTypeOAuthError_lift
+        )
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceOAuthTokenRefresher {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceOAuthTokenRefresher = UniffiVTableCallbackInterfaceOAuthTokenRefresher(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeOAuthTokenRefresher.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface OAuthTokenRefresher: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeOAuthTokenRefresher.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface OAuthTokenRefresher: handle missing in uniffiClone")
+            }
+        },
+        refresh: { (
+            uniffiHandle: UInt64,
+            userId: RustBuffer,
+            rejectedAccessToken: RustBuffer,
+            uniffiFutureCallback: @escaping UniffiForeignFutureCompleteRustBuffer,
+            uniffiCallbackData: UInt64,
+            uniffiOutDroppedCallback: UnsafeMutablePointer<UniffiForeignFutureDroppedCallbackStruct>
+        ) in
+            let makeCall = {
+                () async throws -> OAuthTokenRefreshOutcome in
+                guard let uniffiObj = try? FfiConverterTypeOAuthTokenRefresher.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try await uniffiObj.refresh(
+                     userId: try FfiConverterString.lift(userId),
+                     rejectedAccessToken: try FfiConverterString.lift(rejectedAccessToken)
+                )
+            }
+
+            let uniffiHandleSuccess = { (returnValue: OAuthTokenRefreshOutcome) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultRustBuffer(
+                        returnValue: FfiConverterTypeOAuthTokenRefreshOutcome_lower(returnValue),
+                        callStatus: RustCallStatus()
+                    )
+                )
+            }
+            let uniffiHandleError = { (statusCode, errorBuf) in
+                uniffiFutureCallback(
+                    uniffiCallbackData,
+                    UniffiForeignFutureResultRustBuffer(
+                        returnValue: RustBuffer.empty(),
+                        callStatus: RustCallStatus(code: statusCode, errorBuf: errorBuf)
+                    )
+                )
+            }
+            uniffiTraitInterfaceCallAsyncWithError(
+                makeCall: makeCall,
+                handleSuccess: uniffiHandleSuccess,
+                handleError: uniffiHandleError,
+                lowerError: FfiConverterTypeOAuthError_lower,
+                droppedCallback: uniffiOutDroppedCallback
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceOAuthTokenRefresher> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceOAuthTokenRefresher>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitOAuthTokenRefresher() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_oauthtokenrefresher(UniffiCallbackInterfaceOAuthTokenRefresher.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthTokenRefresher: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<OAuthTokenRefresher>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = OAuthTokenRefresher
+
+    public static func lift(_ handle: UInt64) throws -> OAuthTokenRefresher {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return OAuthTokenRefresherImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: OAuthTokenRefresher) -> UInt64 {
+         if let rustImpl = value as? OAuthTokenRefresherImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthTokenRefresher {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: OAuthTokenRefresher, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthTokenRefresher_lift(_ handle: UInt64) throws -> OAuthTokenRefresher {
+    return try FfiConverterTypeOAuthTokenRefresher.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthTokenRefresher_lower(_ value: OAuthTokenRefresher) -> UInt64 {
+    return FfiConverterTypeOAuthTokenRefresher.lower(value)
 }
 
 
@@ -43911,6 +44193,78 @@ public func FfiConverterTypeOAuthPrompt_lower(_ value: OAuthPrompt) -> RustBuffe
 
 
 
+/**
+ * Access-only result. Never include the bearer in diagnostics.
+ */
+
+public enum OAuthTokenRefreshOutcome: Equatable, Hashable {
+    
+    case accessToken(accessToken: String
+    )
+    case sessionRejected
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension OAuthTokenRefreshOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOAuthTokenRefreshOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = OAuthTokenRefreshOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OAuthTokenRefreshOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .accessToken(accessToken: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .sessionRejected
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: OAuthTokenRefreshOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .accessToken(accessToken):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(accessToken, into: &buf)
+            
+        
+        case .sessionRejected:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthTokenRefreshOutcome_lift(_ buf: RustBuffer) throws -> OAuthTokenRefreshOutcome {
+    return try FfiConverterTypeOAuthTokenRefreshOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOAuthTokenRefreshOutcome_lower(_ value: OAuthTokenRefreshOutcome) -> RustBuffer {
+    return FfiConverterTypeOAuthTokenRefreshOutcome.lower(value)
+}
+
+
+
 
 public enum OtherState: Equatable, Hashable {
     
@@ -65189,6 +65543,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_account_url() != 45869) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_activate_external_oauth_refresh() != 62262) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_available_sliding_sync_versions() != 46489) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -65468,6 +65825,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_retention_configuration() != 44504) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_retire_external_oauth_refresh() != 37304) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_room_alias_exists() != 35828) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -65672,6 +66032,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_oauthissuedtokencustody_stage() != 36661) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_oauthtokenrefresher_refresh() != 42115) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_auto_enable_backups() != 3029) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -65730,6 +66093,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_session_paths() != 12862) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_set_oauth_token_refresher() != 1784) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_clientbuilder_set_session_delegate() != 12605) {
@@ -67227,6 +67593,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitOAuthCombinedIdTokenVerifier()
     uniffiCallbackInitOAuthExchangeJournal()
     uniffiCallbackInitOAuthIssuedTokenCustody()
+    uniffiCallbackInitOAuthTokenRefresher()
     uniffiCallbackInitAccountDataListener()
     uniffiCallbackInitBackupStateListener()
     uniffiCallbackInitBackupSteadyStateListener()
