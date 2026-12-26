@@ -13,7 +13,7 @@
   "license": "Apache-2.0",
   "licenseSHA256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
   "rustToolchain": "1.96.0",
-  "patch": "sdk/phone-26.12.17/atum-phone.patch",
+  "patch": "patches/atum-phone.patch",
   "patchSHA256": "c5bd3ac4a67f224c669dd80478ed3dd7a90f26222f153932f32b251bb99a1ad8",
   "preimageSHA256": {
     "bindings/matrix-sdk-ffi/src/room/mod.rs": "4818ff6b8ed3e2750e8611ea4cd3b4a0b7b55e200ea026a3b6fcc8e20c400d89",
@@ -22,12 +22,41 @@
     "crates/matrix-sdk/src/error.rs": "ec2780e866aa1e548aa72137064ade255fc3de1c8c74238b22fda139db93796c",
     "crates/matrix-sdk/tests/integration/send_queue.rs": "556047333913b5980e7e4a97bdc460a628f9862c659c9040de37d00825ed2026"
   },
-  "scope": "Rebased Atum phone patch for matrix-rust-sdk 0.21.0 (26.12.17): cached room account-data raw read, authoritative global account-data raw fetch, exact ATUM_REQUIRED_STATE, reverse-proxy 520-529 transient retries, and sync Room send-queue Tokio runtime guard.",
+  "scope": "Phone, OAuth custody and external OAuth refresh for matrix-rust-sdk 0.21.0 (26.12.17). Apply in that order.",
   "patchedSHA256": {
     "bindings/matrix-sdk-ffi/src/room/mod.rs": "2601797823f442922aeb499fb5dcb30ad646d8ba2746b9f168b0acdb0b7c4ae9",
     "crates/matrix-sdk-ui/src/room_list_service/mod.rs": "3cb780021c06f9dd98c0691b646906ffc82d0486b0c975fbba7065698e539ed1",
     "crates/matrix-sdk-ui/tests/integration/room_list_service.rs": "8c9bdea2e8b17195e519b0e82fdb3a112e5e0f4b7c32210285281c46ff1f0066",
     "crates/matrix-sdk/src/error.rs": "d5f4e705a066a5674471f2a2b818116fb0d945da76d79cb736abb327aef4f800",
     "crates/matrix-sdk/tests/integration/send_queue.rs": "ef358b7f93599d21f85cdc4265cfdeb0894726715bec3a49aaa22f3a1790bdc0"
+  },
+  "releaseTag": "26.12.17-atum.2",
+  "custodyPatchSHA256": "88380e0c24c68f7e691118cee6f8c9468ef0b451493b0ad0f6c11072f5bc4dbb",
+  "externalRefreshPatchSHA256": "a8f8ba8f09da8d5421b7033d23c70545fb2b42f5c42ce155dcdb9957e04a515c",
+  "postCustodySHA256": {
+    "bindings/matrix-sdk-ffi/src/client.rs": "3662858f169baecd574e0a6ff08e00fbf28e92671ee6f8aa598e532b17c9c24d",
+    "bindings/matrix-sdk-ffi/src/client_builder.rs": "edbf934606cc7ed10fd424f53fc514b9fbc87ff6c693d1ed303e19e510b4d6eb",
+    "crates/matrix-sdk-ui/tests/integration/sync_service.rs": "23ff309aff165c2562ad618e06106388c34edd28eaa9618c96f767591717a489",
+    "crates/matrix-sdk/src/authentication/mod.rs": "8abf6b1617ac2b1e54a8347feffba1d832a022bae8baac66ac8b21c1a90d4748",
+    "crates/matrix-sdk/src/authentication/oauth/error.rs": "3a1a1d82995fca4ad62dc94c9133c824daefd00b737e853b1fac754d485a8c28",
+    "crates/matrix-sdk/src/authentication/oauth/mod.rs": "21cd00f2cce425b9a1eb54d451f489aa35d2f499dcb9a0fd817b7cb6726a6e3a",
+    "crates/matrix-sdk/src/authentication/oauth/tests.rs": "c86620eecd11c96dc60ed3a68df3a1d9e4d2c74b275019dfdeeea8732ede559c",
+    "crates/matrix-sdk/src/error.rs": "d5f4e705a066a5674471f2a2b818116fb0d945da76d79cb736abb327aef4f800",
+    "crates/matrix-sdk/tests/integration/external_refresh.rs": null,
+    "crates/matrix-sdk/tests/integration/main.rs": "294305cb90e88adc916b719bf9c861bbff4badbbcf911a63ee05379d4cf930bc",
+    "crates/matrix-sdk/tests/integration/send_queue.rs": "ef358b7f93599d21f85cdc4265cfdeb0894726715bec3a49aaa22f3a1790bdc0"
+  },
+  "postRefreshSHA256": {
+    "bindings/matrix-sdk-ffi/src/client.rs": "45fb2cc6dfe8f45e2d4b40f1c3906d94d8b2985415ab9238d54afa2db2eca6b0",
+    "bindings/matrix-sdk-ffi/src/client_builder.rs": "f0ffdcef4a6d66c2c4ceac66e86d495b6da3ff872654af7b29fd0eb54fd14443",
+    "crates/matrix-sdk-ui/tests/integration/sync_service.rs": "a91828b912be5d163659b3f483431e248f55000324468b4cc1f6b6e103be334e",
+    "crates/matrix-sdk/src/authentication/mod.rs": "3a7615acb9e053a5999eba4754b87ace95e0aa5c4943bda075071f76036dab32",
+    "crates/matrix-sdk/src/authentication/oauth/error.rs": "2ce386ec6e42bb222c42b51400052b6947ad2df25bdee60b65bb03e61c7ea050",
+    "crates/matrix-sdk/src/authentication/oauth/mod.rs": "90baf24cf21bc1e9b83b0a53ada5380f2e3309b2a9a60bf02a4120a3ec9a66ca",
+    "crates/matrix-sdk/src/authentication/oauth/tests.rs": "66c257b190a81a29567b8642bae040ee9e9451ee70fe8daed3f73ba0d5419b4a",
+    "crates/matrix-sdk/src/error.rs": "da36480c3c55d99c4ee1a7d66081d1b23bdda522d43a603b07e2ad371dd6cd75",
+    "crates/matrix-sdk/tests/integration/external_refresh.rs": "e4a5cfbf26c784962d5d4ff0a6cd23478d6d55ee8d7b344084afcf518658b986",
+    "crates/matrix-sdk/tests/integration/main.rs": "f454a045f785fc7bb154f845edaa881d0a18ea504b0381565607f3610e09cf64",
+    "crates/matrix-sdk/tests/integration/send_queue.rs": "f885c1ab8381abc61fcb05de033125ca60beb4771faa0d19f8bfa1756ccbf653"
   }
 }

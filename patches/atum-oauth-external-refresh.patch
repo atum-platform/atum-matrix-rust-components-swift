@@ -1,0 +1,1050 @@
+diff --git a/bindings/matrix-sdk-ffi/src/client.rs b/bindings/matrix-sdk-ffi/src/client.rs
+index a0bc0cd87e67cd3d45593b733210f220aa3ad523..0fdc972a2046dd37bed48803f1730805eb93d26f 100644
+--- a/bindings/matrix-sdk-ffi/src/client.rs
++++ b/bindings/matrix-sdk-ffi/src/client.rs
+@@ -409,6 +409,25 @@ impl From<OAuthValidatedEndpoints> for SdkOAuthValidatedEndpoints {
+     }
+ }
+ 
++/// Access-only result. Never include the bearer in diagnostics.
++#[derive(uniffi::Enum)]
++pub enum OAuthTokenRefreshOutcome {
++    AccessToken { access_token: String },
++    SessionRejected,
++}
++
++/// An external custodian. Do not re-enter authenticated SDK APIs from refresh.
++#[matrix_sdk_ffi_macros::export(foreign)]
++#[cfg_attr(target_family = "wasm", async_trait::async_trait(?Send))]
++#[cfg_attr(not(target_family = "wasm"), async_trait::async_trait)]
++pub trait OAuthTokenRefresher: Send + Sync {
++    async fn refresh(
++        &self,
++        user_id: String,
++        rejected_access_token: String,
++    ) -> Result<OAuthTokenRefreshOutcome, OAuthError>;
++}
++
+ /// Stores an issued pair for cleanup before it can be used by the SDK.
+ #[matrix_sdk_ffi_macros::export(foreign)]
+ #[cfg_attr(target_family = "wasm", async_trait::async_trait(?Send))]
+@@ -1762,6 +1781,16 @@ impl Client {
+         Ok(())
+     }
+ 
++    /// Call after admission proof, before publishing the live client.
++    pub fn activate_external_oauth_refresh(&self) -> Result<(), OAuthError> {
++        self.inner.oauth().activate_external_refresh().map_err(Into::into)
++    }
++
++    /// Fence in-flight results synchronously before yielding to teardown.
++    pub fn retire_external_oauth_refresh(&self) {
++        self.inner.oauth().retire_external_refresh();
++    }
++
+     pub fn session(&self) -> Result<Session, ClientError> {
+         Self::session_inner((*self.inner).clone())
+     }
+diff --git a/bindings/matrix-sdk-ffi/src/client_builder.rs b/bindings/matrix-sdk-ffi/src/client_builder.rs
+index a3db52854be03b371420dfa7491b51571b55a1e9..d325cdd5499f83b173f4ce75200ad621eb92db39 100644
+--- a/bindings/matrix-sdk-ffi/src/client_builder.rs
++++ b/bindings/matrix-sdk-ffi/src/client_builder.rs
+@@ -53,7 +53,7 @@ use crate::http_client::HttpSettings;
+ #[cfg(any(feature = "sqlite", feature = "indexeddb"))]
+ use crate::store;
+ use crate::{
+-    client::ClientSessionDelegate,
++    client::{ClientSessionDelegate, OAuthTokenRefreshOutcome, OAuthTokenRefresher},
+     error::ClientError,
+     helpers::unwrap_or_clone_arc,
+     store::{StoreBuilder, StoreBuilderOutcome},
+@@ -154,6 +154,7 @@ pub struct ClientBuilder {
+     disable_automatic_token_refresh: bool,
+     cross_process_lock_config: CrossProcessLockConfig,
+     session_delegate: Option<Arc<dyn ClientSessionDelegate>>,
++    oauth_token_refresher: Option<Arc<dyn OAuthTokenRefresher>>,
+     encryption_settings: EncryptionSettings,
+     room_key_recipient_strategy: CollectStrategy,
+     decryption_settings: DecryptionSettings,
+@@ -198,6 +199,7 @@ impl ClientBuilder {
+             disable_automatic_token_refresh: false,
+             cross_process_lock_config: CrossProcessLockConfig::SingleProcess,
+             session_delegate: None,
++            oauth_token_refresher: None,
+             encryption_settings: EncryptionSettings {
+                 auto_enable_cross_signing: false,
+                 backup_download_strategy:
+@@ -241,6 +243,16 @@ impl ClientBuilder {
+         Arc::new(builder)
+     }
+ 
++    /// Route automatic OAuth refresh exclusively through this custodian.
++    pub fn set_oauth_token_refresher(
++        self: Arc<Self>,
++        refresher: Arc<dyn OAuthTokenRefresher>,
++    ) -> Arc<Self> {
++        let mut builder = unwrap_or_clone_arc(self);
++        builder.oauth_token_refresher = Some(refresher);
++        Arc::new(builder)
++    }
++
+     pub fn set_session_delegate(
+         self: Arc<Self>,
+         session_delegate: Box<dyn ClientSessionDelegate>,
+@@ -587,7 +599,7 @@ impl ClientBuilder {
+             }
+         }
+ 
+-        if !builder.disable_automatic_token_refresh {
++        if builder.oauth_token_refresher.is_some() || !builder.disable_automatic_token_refresh {
+             inner_builder = inner_builder.handle_refresh_tokens();
+         }
+ 
+@@ -705,6 +717,29 @@ impl ClientBuilder {
+         }
+ 
+         let sdk_client = inner_builder.build().await?;
++        if let Some(refresher) = builder.oauth_token_refresher {
++            use matrix_sdk::authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome as Outcome};
++
++            sdk_client
++                .oauth()
++                .set_token_refresher(move |user_id, rejected| {
++                    let refresher = refresher.clone();
++                    Box::pin(async move {
++                        match refresher.refresh(user_id, rejected).await {
++                            Ok(OAuthTokenRefreshOutcome::AccessToken { access_token }) => {
++                                Ok(Outcome::AccessToken { access_token })
++                            }
++                            Ok(OAuthTokenRefreshOutcome::SessionRejected) => {
++                                Ok(Outcome::SessionRejected)
++                            }
++                            Err(_) => Err(OAuthError::CustodyFailed),
++                        }
++                    })
++                })
++                .map_err(|_| ClientBuildError::Generic {
++                    message: "Could not register the OAuth token refresher".into(),
++                })?;
++        }
+ 
+         Ok(Arc::new(
+             Client::new(sdk_client, builder.session_delegate, store_path, cache_path).await?,
+diff --git a/crates/matrix-sdk-ui/tests/integration/sync_service.rs b/crates/matrix-sdk-ui/tests/integration/sync_service.rs
+index a83ae14395b06e758554bf254319e9408a67c995..8162b6c894ccdb79d43e5b8bf028f8be080a4baf 100644
+--- a/crates/matrix-sdk-ui/tests/integration/sync_service.rs
++++ b/crates/matrix-sdk-ui/tests/integration/sync_service.rs
+@@ -465,3 +465,58 @@ async fn test_sync_service_offline_mode_restarting() {
+     assert_next_matches_with_timeout!(states, 2000, State::Running);
+     assert_next_matches_with_timeout!(states, 2000, State::Offline);
+ }
++
++#[async_test]
++async fn test_external_refresh_sync_service_resumes_after_transient_failure() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use matrix_sdk::authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome};
++
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().logged_in_with_oauth()
++        .on_builder(|builder| builder.handle_refresh_tokens()).build().await;
++    let available = Arc::new(AtomicBool::new(false));
++    client.oauth().set_token_refresher({
++        let available = available.clone();
++        move |_, _| {
++            let ready = available.load(Ordering::SeqCst);
++            Box::pin(async move {
++                if ready {
++                    Ok(OAuthTokenRefreshOutcome::AccessToken { access_token: "rotated".into() })
++                } else {
++                    Err(OAuthError::CustodyFailed)
++                }
++            })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    let mut changes = client.subscribe_to_session_changes();
++    let service = SyncService::builder(client.clone()).with_offline_mode().build().await.unwrap();
++    let mut states = service.state();
++    server.mock_sliding_sync().expect_default_access_token()
++        .error_unknown_token(false).expect(1..).mount().await;
++    let encryption = Arc::new(Mutex::new(0));
++    let rooms = Arc::new(Mutex::new(0));
++    let _success = setup_mocking_sliding_sync_server(&server, encryption.clone(), rooms.clone()).await;
++    {
++        let _offline = server.mock_versions().error500().mount_as_scoped().await;
++        service.start().await;
++        assert_next_matches!(states, State::Running);
++        assert_next_matches_with_timeout!(states, 5000, State::Offline);
++        assert!(changes.is_empty());
++        available.store(true, Ordering::SeqCst);
++    }
++    server.mock_versions().ok().expect(1..).mount().await;
++    assert_next_matches_with_timeout!(states, 10000, State::Running);
++    tokio::time::timeout(Duration::from_secs(10), async {
++        loop {
++            if *encryption.lock().unwrap() > 0 && *rooms.lock().unwrap() > 0 {
++                break;
++            }
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++    }).await.unwrap();
++    assert_eq!(client.access_token().as_deref(), Some("rotated"));
++    assert_eq!(changes.try_recv().unwrap(), matrix_sdk::SessionChange::TokensRefreshed);
++    assert!(changes.is_empty());
++    service.stop().await;
++}
+diff --git a/crates/matrix-sdk/src/authentication/mod.rs b/crates/matrix-sdk/src/authentication/mod.rs
+index f872941da50de411fbb93da126a1fb9d2954ddb7..3b636d8501ed6106a6416eaebc17f303a397de36 100644
+--- a/crates/matrix-sdk/src/authentication/mod.rs
++++ b/crates/matrix-sdk/src/authentication/mod.rs
+@@ -161,6 +161,22 @@ impl AuthCtx {
+         }
+     }
+ 
++    /// The current access token, if the homeserver has rejected it.
++    pub(crate) fn rejected_access_token(&self) -> Option<String> {
++        let tokens = self.tokens.get()?.lock();
++        tokens.access_token_expired.then(|| tokens.inner.access_token.clone())
++    }
++
++    /// Preserve any pending rejection when admission hands refresh custody off.
++    fn strip_refresh_token(&self) -> Option<()> {
++        let mut tokens = self.tokens.get()?.lock();
++        if tokens.inner.access_token.is_empty() {
++            return None;
++        }
++        tokens.inner.refresh_token = None;
++        Some(())
++    }
++
+     /// Set the given access token as expired.
+     ///
+     /// We take the value of the access token to make sure that we don't mark
+diff --git a/crates/matrix-sdk/src/authentication/oauth/error.rs b/crates/matrix-sdk/src/authentication/oauth/error.rs
+index 3dc6e67f438f359702defd59b52836d3ddd49c76..2546b30ea09ee613febfa0f711cd654a3c75969d 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/error.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/error.rs
+@@ -96,6 +96,10 @@ pub enum OAuthError {
+     #[error("OAuth token custody failed")]
+     CustodyFailed,
+ 
++    /// The external custodian confirmed this session is no longer valid.
++    #[error("OAuth session rejected by the external custodian")]
++    ExternalSessionRejected,
++
+     /// An error occurred interacting with the OAuth 2.0 authorization server
+     /// while refreshing the access token.
+     #[error("failed to refresh token: {0}")]
+diff --git a/crates/matrix-sdk/src/authentication/oauth/mod.rs b/crates/matrix-sdk/src/authentication/oauth/mod.rs
+index 705acfa75978b1f8c4291db34dee0e1d378ef664..6bdbe33c72901804c1ea2b604e9b76b88ebe7d04 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/mod.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/mod.rs
+@@ -178,11 +178,12 @@
+ //! [`ErrorKind::UnknownToken`]: ruma::api::error::ErrorKind::UnknownToken
+ //! [`examples/oauth_cli`]: https://github.com/matrix-org/matrix-rust-sdk/tree/main/examples/oauth_cli
+ 
+-#[cfg(feature = "e2e-encryption")]
+-use std::sync::OnceLock;
+-#[cfg(feature = "e2e-encryption")]
+-use std::time::Duration;
+-use std::{collections::HashMap, fmt, sync::Arc};
++use std::{
++    collections::HashMap,
++    fmt,
++    sync::{Arc, OnceLock},
++    time::Duration,
++};
+ 
+ use as_variant::as_variant;
+ #[cfg(feature = "e2e-encryption")]
+@@ -257,7 +258,48 @@ use crate::{
+     utils::UrlOrQuery,
+ };
+ 
++/// Only an explicit rejection can end a session. Errors are transient.
++pub enum OAuthTokenRefreshOutcome {
++    /// A replacement bearer whose refresh token remains in external custody.
++    AccessToken {
++        /// The new access token.
++        access_token: String,
++    },
++    /// The custodian has confirmed that this session is invalid.
++    SessionRejected,
++}
++
++impl fmt::Debug for OAuthTokenRefreshOutcome {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::AccessToken { .. } => f.debug_struct("AccessToken").finish_non_exhaustive(),
++            Self::SessionRejected => f.write_str("SessionRejected"),
++        }
++    }
++}
++
++type RefreshExternally = dyn Fn(
++        String,
++        String,
++    ) -> BoxFuture<'static, Result<OAuthTokenRefreshOutcome, OAuthError>>
++    + Send
++    + Sync;
++
++enum Admission {
++    Pending,
++    Active(String),
++    Retired,
++}
++
++struct ExternalRefresh {
++    refresh: Box<RefreshExternally>,
++    admission: matrix_sdk_base::locks::Mutex<Admission>,
++}
++
+ pub(crate) struct OAuthCtx {
++    // Once installed, even a pending or retired provider rules out native exchange.
++    external_refresh: OnceLock<ExternalRefresh>,
++
+     /// Lock and state when multiple processes may refresh an OAuth 2.0 session.
+     #[cfg(feature = "e2e-encryption")]
+     cross_process_token_refresh_manager: OnceLock<CrossProcessRefreshManager>,
+@@ -277,6 +319,7 @@ impl OAuthCtx {
+     pub(crate) fn new(insecure_discover: bool) -> Self {
+         Self {
+             insecure_discover,
++            external_refresh: OnceLock::new(),
+             #[cfg(feature = "e2e-encryption")]
+             cross_process_token_refresh_manager: Default::default(),
+             #[cfg(feature = "e2e-encryption")]
+@@ -1707,6 +1750,111 @@ impl OAuth {
+         Ok(())
+     }
+ 
++    /// Install once before login or restore. Never call authenticated SDK APIs
++    /// from this callback or capture this client in it.
++    pub fn set_token_refresher(
++        &self,
++        refresh: impl Fn(
++            String,
++            String,
++        ) -> BoxFuture<'static, Result<OAuthTokenRefreshOutcome, OAuthError>>
++            + Send
++            + Sync
++            + 'static,
++    ) -> Result<(), OAuthError> {
++        self.ctx()
++            .external_refresh
++            .set(ExternalRefresh {
++                refresh: Box::new(refresh),
++                admission: matrix_sdk_base::locks::Mutex::new(Admission::Pending),
++            })
++            .map_err(|_| OAuthError::CustodyFailed)
++    }
++
++    /// Hand off refresh custody only after the initial login pair is verified.
++    pub fn activate_external_refresh(&self) -> Result<(), OAuthError> {
++        let provider = self.ctx().external_refresh.get().ok_or(OAuthError::CustodyFailed)?;
++        let mut admission = provider.admission.lock();
++        let user = self.client.user_id().ok_or(OAuthError::CustodyFailed)?.to_string();
++        if self.client_id().is_none()
++            || matches!(&*admission, Admission::Retired)
++            || matches!(&*admission, Admission::Active(id) if id != &user)
++        {
++            return Err(OAuthError::CustodyFailed);
++        }
++        self.client.auth_ctx().strip_refresh_token().ok_or(OAuthError::CustodyFailed)?;
++        *admission = Admission::Active(user);
++        Ok(())
++    }
++
++    /// Permanently fence subsequent calls and in-flight responses before teardown.
++    pub fn retire_external_refresh(&self) {
++        if let Some(provider) = self.ctx().external_refresh.get() {
++            *provider.admission.lock() = Admission::Retired;
++        }
++    }
++
++    async fn refresh_externally(&self) -> Result<(), OAuthError> {
++        let provider = self.ctx().external_refresh.get().ok_or(OAuthError::CustodyFailed)?;
++        let auth = self.client.auth_ctx();
++        let user = self.client.user_id().ok_or(OAuthError::CustodyFailed)?.to_string();
++        if !matches!(&*provider.admission.lock(), Admission::Active(id) if id == &user) {
++            return Err(OAuthError::CustodyFailed);
++        }
++        // The caller's fast check may predate another completed refresh.
++        let Some(rejected) = auth.rejected_access_token() else {
++            return auth.has_valid_access_token().then_some(()).ok_or(OAuthError::CustodyFailed);
++        };
++
++        // Construct the foreign future inside the timeout. No synchronous
++        // guard or cross-process lease is held while calling the custodian.
++        let pull = async { (provider.refresh)(user.clone(), rejected.clone()).await };
++        let deadline = Duration::from_secs(30);
++        #[cfg(not(target_family = "wasm"))]
++        let response = tokio::time::timeout(deadline, pull).await;
++        #[cfg(target_family = "wasm")]
++        let response = matrix_sdk_common::timeout::timeout(pull, deadline).await;
++
++        // Validate before taking the short retirement fence. Discard every
++        // callback error, including one resembling a terminal rejection.
++        let outcome = match response {
++            Ok(Ok(OAuthTokenRefreshOutcome::AccessToken { access_token })) => {
++                // RFC 6750 b64token, including optional trailing padding.
++                let bare = access_token.trim_end_matches('=');
++                if access_token == rejected
++                    || bare.is_empty()
++                    || !bare.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
++                {
++                    Err(OAuthError::CustodyFailed)
++                } else {
++                    Ok(access_token)
++                }
++            }
++            Ok(Ok(OAuthTokenRefreshOutcome::SessionRejected)) => {
++                Err(OAuthError::ExternalSessionRejected)
++            }
++            _ => Err(OAuthError::CustodyFailed),
++        };
++
++        let admission = provider.admission.lock();
++        if !matches!(&*admission, Admission::Active(id) if id == &user)
++            || self.client.user_id().map(|id| id.as_str()) != Some(user.as_str())
++        {
++            return Err(OAuthError::CustodyFailed);
++        }
++        // Fence terminal responses too. A stale rejection must never sign out
++        // a client whose token has already been replaced.
++        match auth.rejected_access_token() {
++            None if auth.has_valid_access_token() => return Ok(()),
++            Some(current) if current == rejected => {}
++            _ => return Err(OAuthError::CustodyFailed),
++        }
++        let access_token = outcome?;
++        auth.set_session_tokens(SessionTokens { access_token, refresh_token: None });
++        _ = auth.session_change_sender.send(SessionChange::TokensRefreshed);
++        Ok(())
++    }
++
+     /// Refresh the access token.
+     ///
+     /// This should be called when the access token has expired. It should not
+@@ -1743,6 +1891,24 @@ impl OAuth {
+ 
+         debug!("no other refresh happening in background, starting.");
+ 
++        if self.ctx().external_refresh.get().is_some() {
++            // Fail closed even if the executor drops the task before its first
++            // poll. Dropping the initiating HTTP request detaches the task.
++            let unavailable = RefreshTokenError::OAuth(Arc::new(OAuthError::CustodyFailed));
++            *refresh_status_guard = Err(unavailable.clone());
++            let this = self.clone();
++            return spawn(async move {
++                let result = this
++                    .refresh_externally()
++                    .await
++                    .map_err(|error| RefreshTokenError::OAuth(Arc::new(error)));
++                *refresh_status_guard = result.clone();
++                result
++            })
++            .await
++            .unwrap_or(Err(unavailable));
++        }
++
+         // Fetch the authorization server metadata _before_ taking the
+         // cross-process lock, checking the session hash, or reading the refresh
+         // token. This request can stall for a long time when the OS suspends
+diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
+index 06fbb6a21ca890074f176db915e0957266e0ee20..12041296b5508546b64ed48bf7831fea196cea02 100644
+--- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
++++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
+@@ -1860,3 +1860,252 @@ fn test_supports_device_authorization_grant() {
+     without_endpoint.device_authorization_endpoint = None;
+     assert!(!supports_device_authorization_grant(&without_endpoint));
+ }
++
++mod external_refresh {
++    use super::*;
++    use crate::{
++        HttpError, RefreshTokenError,
++        authentication::oauth::OAuthTokenRefreshOutcome as Outcome,
++        error::RetryKind,
++    };
++
++    fn replacement(value: &str) -> Outcome {
++        Outcome::AccessToken { access_token: value.to_owned() }
++    }
++
++    fn reject_current(client: &Client) {
++        client.auth_ctx().set_access_token_expired(&client.access_token().unwrap());
++    }
++
++    fn assert_transient(result: Result<(), RefreshTokenError>) {
++        let error = result.unwrap_err();
++        assert!(matches!(&error, RefreshTokenError::OAuth(e) if matches!(**e, OAuthError::CustodyFailed)));
++        assert!(error.session_rejection().is_none());
++        assert!(matches!(HttpError::RefreshToken(error).retry_kind(), RetryKind::Transient { .. }));
++    }
++
++    #[async_test]
++    async fn test_admission_and_retirement_never_fall_back_to_native_exchange() {
++        let server = MatrixMockServer::new().await;
++        let client = server.client_builder().logged_in_with_oauth().build().await;
++        let oauth = client.oauth();
++        let initial = client.session_tokens().unwrap();
++        assert!(initial.refresh_token.is_some());
++        let mut changes = client.subscribe_to_session_changes();
++        oauth.set_token_refresher(|_, _| Box::pin(async { Ok(replacement("next")) })).unwrap();
++        assert!(oauth.set_token_refresher(|_, _| panic!("replaced provider")).is_err());
++        reject_current(&client);
++        assert_transient(oauth.refresh_access_token().await);
++        assert_eq!(client.session_tokens(), Some(initial.clone()));
++        oauth.activate_external_refresh().unwrap();
++        assert_eq!(client.auth_ctx().rejected_access_token(), Some(initial.access_token));
++        assert!(client.session_tokens().unwrap().refresh_token.is_none());
++        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        oauth.refresh_access_token().await.unwrap();
++        assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
++        oauth.retire_external_refresh();
++        oauth.retire_external_refresh();
++        assert!(oauth.activate_external_refresh().is_err());
++        reject_current(&client);
++        assert_transient(oauth.refresh_access_token().await);
++        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        // E2EE setup may read account data in the background. Nothing may
++        // reach the authorization server.
++        assert!(server.received_requests().await.unwrap().iter().all(|request| {
++            let path = request.url.path();
++            !path.contains("auth_metadata") && !path.starts_with("/oauth2/")
++        }));
++    }
++
++    #[async_test]
++    async fn test_invalid_bearers_and_callback_errors_are_transient() {
++        assert!(!format!("{:?}", replacement("private-value")).contains("private-value"));
++        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
++        let oauth = client.oauth();
++        let count = AtomicU64::new(0);
++        oauth.set_token_refresher(move |_, rejected| {
++            let attempt = count.fetch_add(1, Ordering::SeqCst);
++            Box::pin(async move {
++                match attempt {
++                    0 => Ok(replacement("")),
++                    1 => Ok(replacement(&rejected)),
++                    2 => Ok(replacement("bad\r\nheader")),
++                    3 => Err(OAuthError::ExternalSessionRejected),
++                    _ => Ok(replacement("recovered")),
++                }
++            })
++        }).unwrap();
++        oauth.activate_external_refresh().unwrap();
++        reject_current(&client);
++        let old = client.access_token();
++        let mut changes = client.subscribe_to_session_changes();
++        for _ in 0..4 {
++            assert_transient(oauth.refresh_access_token().await);
++            assert_eq!(client.auth_ctx().rejected_access_token(), old);
++            assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        }
++        oauth.refresh_access_token().await.unwrap();
++        assert_eq!(client.access_token().as_deref(), Some("recovered"));
++        assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
++    }
++
++    #[async_test]
++    async fn test_overlapping_waiters_share_failure_and_late_call_rechecks_rejection() {
++        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
++        let oauth = client.oauth();
++        let calls = Arc::new(AtomicU64::new(0));
++        let release = Arc::new(Notify::new());
++        oauth.set_token_refresher({
++            let calls = calls.clone();
++            let release = release.clone();
++            move |_, _| {
++                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
++                let release = release.clone();
++                Box::pin(async move {
++                    if first {
++                        release.notified().await;
++                        Err(OAuthError::CustodyFailed)
++                    } else {
++                        Ok(replacement("valid"))
++                    }
++                })
++            }
++        }).unwrap();
++        oauth.activate_external_refresh().unwrap();
++        reject_current(&client);
++        // Poll every call up to the await while the first pull cannot finish.
++        let mut waiters: Vec<_> = (0..10).map(|_| Box::pin(oauth.refresh_access_token())).collect();
++        for waiter in &mut waiters {
++            assert!(futures_util::poll!(waiter.as_mut()).is_pending());
++        }
++        release.notify_one();
++        for waiter in waiters {
++            assert_transient(waiter.await);
++        }
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++
++        // A caller passed the HTTP fast check but was descheduled before taking
++        // the lock. The live client has already adopted a replacement on resume.
++        assert!(!client.auth_ctx().has_valid_access_token());
++        let late = oauth.refresh_access_token();
++        let old = client.access_token().unwrap();
++        oauth.refresh_access_token().await.unwrap();
++        client.auth_ctx().set_access_token_expired(&old);
++        late.await.unwrap();
++        assert_eq!(calls.load(Ordering::SeqCst), 2);
++        assert!(client.auth_ctx().has_valid_access_token());
++    }
++
++    #[async_test]
++    async fn test_in_flight_response_cannot_overwrite_newer_tokens_or_cross_retirement() {
++        for scenario in ["valid", "rejected", "retire", "retire-terminal"] {
++            let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
++            let oauth = client.oauth();
++            let entered = Arc::new(Notify::new());
++            let release = Arc::new(Notify::new());
++            oauth.set_token_refresher({
++                let entered = entered.clone();
++                let release = release.clone();
++                move |_, _| {
++                    let release = release.clone();
++                    entered.notify_one();
++                    Box::pin(async move {
++                        release.notified().await;
++                        if scenario == "retire-terminal" {
++                            Ok(Outcome::SessionRejected)
++                        } else {
++                            Ok(replacement("stale"))
++                        }
++                    })
++                }
++            }).unwrap();
++            oauth.activate_external_refresh().unwrap();
++            reject_current(&client);
++            let mut changes = client.subscribe_to_session_changes();
++            let mut request = Box::pin(oauth.refresh_access_token());
++            assert!(futures_util::poll!(request.as_mut()).is_pending());
++            entered.notified().await;
++            if scenario.starts_with("retire") {
++                oauth.retire_external_refresh();
++            } else {
++                client.auth_ctx().set_session_tokens(SessionTokens {
++                    access_token: "newer".to_owned(),
++                    refresh_token: None,
++                });
++                if scenario == "rejected" {
++                    reject_current(&client);
++                }
++            }
++            let expected = client.session_tokens();
++            release.notify_one();
++            if scenario == "valid" {
++                request.await.unwrap();
++            } else {
++                assert_transient(request.await);
++            }
++            assert_eq!(client.session_tokens(), expected);
++            assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        }
++    }
++
++    #[tokio::test]
++    async fn test_timeout_releases_waiters_and_discards_late_response() {
++        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
++        let oauth = client.oauth();
++        let (send, receive) = tokio::sync::oneshot::channel::<Outcome>();
++        let first = Mutex::new(Some(receive));
++        oauth.set_token_refresher(move |_, _| {
++            let receive = first.lock().unwrap().take();
++            Box::pin(async move {
++                match receive {
++                    Some(receive) => receive.await.map_err(|_| OAuthError::CustodyFailed),
++                    None => Ok(replacement("live")),
++                }
++            })
++        }).unwrap();
++        oauth.activate_external_refresh().unwrap();
++        reject_current(&client);
++        let mut changes = client.subscribe_to_session_changes();
++        let (a, b) = tokio::time::timeout(Duration::from_secs(45), async {
++            tokio::join!(oauth.refresh_access_token(), oauth.refresh_access_token())
++        }).await.unwrap();
++        assert_transient(a);
++        assert_transient(b);
++        assert!(send.send(replacement("late")).is_err());
++        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        oauth.refresh_access_token().await.unwrap();
++        assert_eq!(client.access_token().as_deref(), Some("live"));
++        assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
++    }
++
++    #[cfg(all(feature = "e2e-encryption", feature = "sqlite"))]
++    #[async_test]
++    async fn test_restore_still_reloads_a_mismatched_store_hash() -> anyhow::Result<()> {
++        let server = MatrixMockServer::new().await;
++        let dir = tempfile::tempdir()?;
++        let build = || server.client_builder().unlogged()
++            .on_builder(|builder| builder.sqlite_store(&dir, None)).build();
++        let owner = build().await;
++        let current = mock_session_tokens_with_refresh();
++        owner.oauth().enable_cross_process_refresh_lock("owner".into()).await?;
++        owner.oauth().restore_session(mock_session(current.clone()), RoomLoadSettings::default()).await?;
++
++        let client = build().await;
++        let oauth = client.oauth();
++        oauth.set_token_refresher(|_, _| panic!("restore cannot pull"))?;
++        oauth.enable_cross_process_refresh_lock("restoring".into()).await?;
++        let access = current.access_token.clone();
++        client.set_session_callbacks(
++            Box::new(move |_| Ok(SessionTokens { access_token: access.clone(), refresh_token: None })),
++            Box::new(|_| panic!("unexpected save")),
++        )?;
++        oauth.restore_session(
++            mock_session(mock_prev_session_tokens_with_refresh()),
++            RoomLoadSettings::default(),
++        ).await?;
++        oauth.activate_external_refresh()?;
++        assert_eq!(client.access_token(), Some(current.access_token));
++        assert!(client.session_tokens().unwrap().refresh_token.is_none());
++        Ok(())
++    }
++}
+diff --git a/crates/matrix-sdk/src/error.rs b/crates/matrix-sdk/src/error.rs
+index b4cc5b829972941bc188845a210cffb21f6150f6..3035855cbe1906279e06112c133a7d7ee3615633 100644
+--- a/crates/matrix-sdk/src/error.rs
++++ b/crates/matrix-sdk/src/error.rs
+@@ -746,6 +746,10 @@ impl RefreshTokenError {
+                 }
+             }
+ 
++            Self::OAuth(error) if matches!(**error, OAuthError::ExternalSessionRejected) => {
++                Some(UnknownTokenErrorData::default())
++            }
++
+             Self::OAuth(oauth_error) => matches!(
+                 &**oauth_error,
+                 OAuthError::RefreshToken(RequestTokenError::ServerResponse(error_response))
+diff --git a/crates/matrix-sdk/tests/integration/external_refresh.rs b/crates/matrix-sdk/tests/integration/external_refresh.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..631ecbf1d10d35ef1e3d95c83ee136dfa511d429
+--- /dev/null
++++ b/crates/matrix-sdk/tests/integration/external_refresh.rs
+@@ -0,0 +1,243 @@
++use std::sync::{
++    Arc,
++    atomic::{AtomicUsize, Ordering},
++};
++use std::time::Duration;
++
++use matrix_sdk::{
++    Client, HttpError, RefreshTokenError, SessionChange,
++    authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome as Outcome},
++    test_utils::{
++        client::{mock_session_meta, mock_session_tokens_with_refresh},
++        mocks::MatrixMockServer,
++    },
++};
++use matrix_sdk_test::async_test;
++use tokio::sync::{Barrier, Notify, broadcast::error::TryRecvError};
++use tokio::time::timeout;
++
++const NEW: &str = "rotated-access";
++
++async fn automatic(server: &MatrixMockServer) -> Client {
++    let client = server.client_builder().logged_in_with_oauth()
++        .on_builder(|builder| builder.handle_refresh_tokens()).build().await;
++    client.set_session_callbacks(
++        Box::new(|_| panic!("unexpected reload during live refresh")),
++        Box::new(|_| panic!("external refresh must not save")),
++    ).unwrap();
++    client
++}
++
++// E2EE setup may read account data in the background, so count by path.
++async fn whoami_count(server: &MatrixMockServer) -> usize {
++    let requests = server.received_requests().await.unwrap();
++    // Nothing may reach the authorization server.
++    assert!(requests.iter().all(|request| {
++        let path = request.url.path();
++        !path.contains("auth_metadata") && !path.starts_with("/oauth2/")
++    }));
++    requests.iter().filter(|request| request.url.path() == "/_matrix/client/v3/account/whoami").count()
++}
++
++#[async_test]
++async fn test_single_pull_retries_with_access_only_and_no_native_exchange() {
++    let server = MatrixMockServer::new().await;
++    let client = automatic(&server).await;
++    let oauth = client.oauth();
++    let mut changes = client.subscribe_to_session_changes();
++    let calls = Arc::new(AtomicUsize::new(0));
++    oauth.set_token_refresher({
++        let calls = calls.clone();
++        move |user, rejected| {
++            assert_eq!(user, mock_session_meta().user_id.to_string());
++            assert_eq!(rejected, mock_session_tokens_with_refresh().access_token);
++            calls.fetch_add(1, Ordering::SeqCst);
++            Box::pin(async { Ok(Outcome::AccessToken { access_token: NEW.into() }) })
++        }
++    }).unwrap();
++    assert_eq!(client.session_tokens(), Some(mock_session_tokens_with_refresh()));
++    oauth.activate_external_refresh().unwrap();
++    assert!(client.session_tokens().unwrap().refresh_token.is_none());
++    server.mock_who_am_i().error_unknown_token(false).expect(1).mount().await;
++    server.mock_who_am_i().expect_access_token(NEW).ok().expect(1).mount().await;
++    client.whoami().await.unwrap();
++    assert_eq!(calls.load(Ordering::SeqCst), 1);
++    let tokens = client.session_tokens().unwrap();
++    assert_eq!(tokens.access_token, NEW);
++    assert!(tokens.refresh_token.is_none());
++    assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
++    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++    assert_eq!(whoami_count(&server).await, 2);
++}
++
++#[async_test]
++async fn test_confirmed_rejection_is_always_hard_and_never_retried() {
++    for soft in [false, true] {
++        let server = MatrixMockServer::new().await;
++        let client = automatic(&server).await;
++        let oauth = client.oauth();
++        oauth.set_token_refresher(|_, _| Box::pin(async { Ok(Outcome::SessionRejected) })).unwrap();
++        oauth.activate_external_refresh().unwrap();
++        let mut changes = client.subscribe_to_session_changes();
++        server.mock_who_am_i().error_unknown_token(soft).expect(1).mount().await;
++        assert!(matches!(client.whoami().await,
++            Err(HttpError::RefreshToken(RefreshTokenError::OAuth(e)))
++                if matches!(*e, OAuthError::ExternalSessionRejected)));
++        assert!(matches!(changes.try_recv(), Ok(SessionChange::UnknownToken(data)) if !data.soft_logout));
++        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        assert_eq!(whoami_count(&server).await, 1);
++    }
++}
++
++#[async_test]
++async fn test_second_401_does_not_reenter_refresh_or_prove_revocation() {
++    let server = MatrixMockServer::new().await;
++    let client = automatic(&server).await;
++    let calls = Arc::new(AtomicUsize::new(0));
++    client.oauth().set_token_refresher({
++        let calls = calls.clone();
++        move |_, _| {
++            calls.fetch_add(1, Ordering::SeqCst);
++            Box::pin(async { Ok(Outcome::AccessToken { access_token: NEW.into() }) })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    let mut changes = client.subscribe_to_session_changes();
++    server.mock_who_am_i().error_unknown_token(true).expect(1).mount().await;
++    server.mock_who_am_i().expect_access_token(NEW).error_unknown_token(false).expect(1).mount().await;
++    assert!(matches!(client.whoami().await.unwrap_err().client_api_error_kind(),
++        Some(ruma::api::error::ErrorKind::UnknownToken(_))));
++    assert_eq!(calls.load(Ordering::SeqCst), 1);
++    assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
++    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++    assert_eq!(whoami_count(&server).await, 2);
++}
++
++#[async_test]
++async fn test_callback_error_and_retirement_do_not_sign_out_or_fall_back() {
++    let server = MatrixMockServer::new().await;
++    let client = automatic(&server).await;
++    let calls = Arc::new(AtomicUsize::new(0));
++    client.oauth().set_token_refresher({
++        let calls = calls.clone();
++        move |_, _| {
++            calls.fetch_add(1, Ordering::SeqCst);
++            Box::pin(async { Err(OAuthError::CustodyFailed) })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    let mut changes = client.subscribe_to_session_changes();
++    server.mock_who_am_i().error_unknown_token(false).expect(2).mount().await;
++    for _ in 0..2 {
++        assert!(matches!(client.whoami().await,
++            Err(HttpError::RefreshToken(RefreshTokenError::OAuth(e)))
++                if matches!(*e, OAuthError::CustodyFailed)));
++        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
++        client.oauth().retire_external_refresh();
++    }
++    assert_eq!(calls.load(Ordering::SeqCst), 1);
++    assert_eq!(whoami_count(&server).await, 2);
++}
++
++#[async_test]
++async fn test_ten_concurrent_401s_including_late_reply_share_one_pull() {
++    let server = MatrixMockServer::new().await;
++    let client = automatic(&server).await;
++    let calls = Arc::new(AtomicUsize::new(0));
++    let release = Arc::new(Notify::new());
++    client.oauth().set_token_refresher({
++        let calls = calls.clone();
++        let release = release.clone();
++        move |_, _| {
++            let release = release.clone();
++            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
++            Box::pin(async move {
++                if first {
++                    release.notified().await;
++                }
++                Ok(Outcome::AccessToken { access_token: NEW.into() })
++            })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    server.mock_who_am_i().with_delay(Duration::from_millis(500))
++        .error_unknown_token(true).mock_once().mount().await;
++    server.mock_who_am_i().error_unknown_token(false).expect(9).mount().await;
++    server.mock_who_am_i().expect_access_token(NEW).ok().expect(10).mount().await;
++    let start = Arc::new(Barrier::new(10));
++    let mut tasks = Vec::new();
++    for _ in 0..10 {
++        let start = start.clone();
++        let client = client.clone();
++        tasks.push(tokio::spawn(async move {
++            start.wait().await;
++            client.whoami().await.unwrap();
++        }));
++    }
++    timeout(Duration::from_secs(10), async {
++        while whoami_count(&server).await < 10 {
++            tokio::task::yield_now().await;
++        }
++        release.notify_one();
++        for task in tasks {
++            task.await.unwrap();
++        }
++    }).await.unwrap();
++    assert_eq!(calls.load(Ordering::SeqCst), 1);
++    assert_eq!(whoami_count(&server).await, 20);
++}
++
++#[async_test]
++async fn test_dropped_http_caller_does_not_cancel_adoption() {
++    let server = MatrixMockServer::new().await;
++    let client = automatic(&server).await;
++    let entered = Arc::new(Notify::new());
++    let release = Arc::new(Notify::new());
++    client.oauth().set_token_refresher({
++        let entered = entered.clone();
++        let release = release.clone();
++        move |_, _| {
++            let release = release.clone();
++            entered.notify_one();
++            Box::pin(async move {
++                release.notified().await;
++                Ok(Outcome::AccessToken { access_token: NEW.into() })
++            })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    let mut changes = client.subscribe_to_session_changes();
++    server.mock_who_am_i().error_unknown_token(true).expect(1).mount().await;
++    let request = tokio::spawn({
++        let client = client.clone();
++        async move { client.whoami().await }
++    });
++    timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
++    request.abort();
++    assert!(request.await.unwrap_err().is_cancelled());
++    release.notify_one();
++    assert_eq!(timeout(Duration::from_secs(5), changes.recv()).await.unwrap().unwrap(),
++        SessionChange::TokensRefreshed);
++    assert_eq!(client.access_token().as_deref(), Some(NEW));
++    assert_eq!(whoami_count(&server).await, 1);
++}
++
++#[async_test]
++async fn test_disabled_without_provider_preserves_original_logout_flag() {
++    for soft in [true, false] {
++        let server = MatrixMockServer::new().await;
++        let client = server.client_builder().unlogged().build().await;
++        let tokens = matrix_sdk::test_utils::client::mock_session_tokens();
++        client.oauth().restore_session(
++            matrix_sdk::test_utils::client::oauth::mock_session(tokens.clone()),
++            matrix_sdk::store::RoomLoadSettings::default(),
++        ).await.unwrap();
++        let mut changes = client.subscribe_to_session_changes();
++        server.mock_who_am_i().error_unknown_token(soft).expect(1).mount().await;
++        assert!(matches!(client.whoami().await.unwrap_err().client_api_error_kind(),
++            Some(ruma::api::error::ErrorKind::UnknownToken(data)) if data.soft_logout == soft));
++        assert!(matches!(changes.try_recv(), Ok(SessionChange::UnknownToken(data)) if data.soft_logout == soft));
++        assert_eq!(client.session_tokens(), Some(tokens));
++        assert_eq!(whoami_count(&server).await, 1);
++    }
++}
+diff --git a/crates/matrix-sdk/tests/integration/main.rs b/crates/matrix-sdk/tests/integration/main.rs
+index e06c4e5353f593bcb82874d32a484acb61e4f435..fc329eefdf93c5b275ac252c12768c2b3c9905f6 100644
+--- a/crates/matrix-sdk/tests/integration/main.rs
++++ b/crates/matrix-sdk/tests/integration/main.rs
+@@ -35,6 +35,7 @@ mod edit_validation;
+ #[cfg(feature = "e2e-encryption")]
+ mod encryption;
+ mod event_cache;
++mod external_refresh;
+ mod has_encrypted_rooms;
+ mod latest_event;
+ mod matrix_auth;
+diff --git a/crates/matrix-sdk/tests/integration/send_queue.rs b/crates/matrix-sdk/tests/integration/send_queue.rs
+index 8db642be2babf99512d63a8bf6608dfeafb1b52e..8ee80263146436a202d7f9f5940c5c27f9222824 100644
+--- a/crates/matrix-sdk/tests/integration/send_queue.rs
++++ b/crates/matrix-sdk/tests/integration/send_queue.rs
+@@ -5184,3 +5184,59 @@ async fn test_cant_edit_attachment_in_non_joined_room() {
+         Err(RoomSendQueueError::RoomNotJoined)
+     );
+ }
++
++#[async_test]
++async fn test_external_refresh_send_only_failure_retries_the_same_transaction() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use matrix_sdk::authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome};
++
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().logged_in_with_oauth()
++        .on_builder(|builder| builder.handle_refresh_tokens()).build().await;
++    let available = Arc::new(AtomicBool::new(false));
++    client.oauth().set_token_refresher({
++        let available = available.clone();
++        move |_, _| {
++            let ready = available.load(Ordering::SeqCst);
++            Box::pin(async move {
++                if ready {
++                    Ok(OAuthTokenRefreshOutcome::AccessToken { access_token: "rotated".into() })
++                } else {
++                    Err(OAuthError::CustodyFailed)
++                }
++            })
++        }
++    }).unwrap();
++    client.oauth().activate_external_refresh().unwrap();
++    let room = server.sync_default_joined_room(&client).await;
++    client.send_queue().set_enabled(true).await;
++    let q = room.send_queue();
++    let mut global_watch = client.send_queue().subscribe();
++    let (_, mut watch) = q.subscribe().await.unwrap();
++    let mut changes = client.subscribe_to_session_changes();
++    server.verify_and_reset().await;
++    server.mock_room_state_encryption().plain().mount().await;
++    server.mock_room_send().expect_default_access_token()
++        .error_unknown_token(false).expect(2).mount().await;
++    server.mock_room_send().expect_access_token("rotated")
++        .ok(event_id!("$sent")).mock_once().mount().await;
++
++    q.send(RoomMessageEventContent::text_plain("hello").into()).await.unwrap();
++    let (txn, _) = assert_update!((global_watch, watch) => local echo { body = "hello" });
++    assert_update!((global_watch, watch) => error { recoverable = true, txn = txn });
++    assert!(changes.is_empty());
++    assert!(client.send_queue().is_enabled());
++    assert!(!q.is_enabled());
++
++    // No sync or other HTTP request wakes this queue. Retry the pending send.
++    available.store(true, Ordering::SeqCst);
++    q.set_enabled(true);
++    assert_update!((global_watch, watch) => sent { txn = txn, event_id = event_id!("$sent") });
++    assert_eq!(changes.try_recv().unwrap(), matrix_sdk::SessionChange::TokensRefreshed);
++    assert!(changes.is_empty());
++    let paths: Vec<_> = server.received_requests().await.unwrap().into_iter()
++        .map(|request| request.url.path().to_owned())
++        .filter(|path| path.contains("/send/")).collect();
++    assert_eq!(paths.len(), 3);
++    assert!(paths.iter().all(|path| path == &paths[0]));
++}

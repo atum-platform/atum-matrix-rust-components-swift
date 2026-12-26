@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build, link and package the iOS SDK with both Atum patches applied."""
+"""Build, link and package the iOS SDK with all three Atum patches applied."""
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,32 +51,126 @@ def rewrite_xtask_swift(original: str, rust: str) -> str:
     return updated
 
 
+class RefreshFixture(BaseHTTPRequestHandler):
+    """Loopback Matrix responses for the generated Swift callback test."""
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/_matrix/client/versions":
+            self.reply(200, {"versions": ["v1.12"], "unstable_features": {}})
+        else:
+            self.reply(404, {"errcode": "M_UNRECOGNIZED", "error": "unsupported"})
+
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if not self.path.split("?")[0].endswith("/account_data/org.atum.fixture"):
+            self.reply(404, {"errcode": "M_UNRECOGNIZED", "error": "unsupported"})
+        elif self.headers.get("Authorization") == "Bearer rotated":
+            self.server.retries += 1
+            self.reply(200, {})
+        else:
+            self.reply(401, {"errcode": "M_UNKNOWN_TOKEN", "error": "expired"})
+
+
+def test_bindings(stage, derived):
+    devices = json.loads(output("xcrun", "simctl", "list", "devices", "available", "-j"))
+    simulator = next(
+        device["udid"]
+        for runtime, entries in devices["devices"].items()
+        if ".iOS-26-" in runtime
+        for device in entries if device["name"].startswith("iPhone")
+    )
+    tests = stage / "Tests/OAuthRefreshTests"
+    tests.mkdir(parents=True)
+    manifest = stage / "Package.swift"
+    local = manifest.read_text()
+    target = '.target(name: "MatrixRustSDK", dependencies: [.target(name: "MatrixSDKFFI")])'
+    if local.count(target) != 1:
+        raise ValueError("Unexpected local Swift package layout")
+    manifest.write_text(local.replace(
+        target, target + ',\n        .testTarget(name: "OAuthRefreshTests", dependencies: ["MatrixRustSDK"])'
+    ))
+    with ThreadingHTTPServer(("127.0.0.1", 0), RefreshFixture) as server:
+        server.retries = 0
+        fixture = (ROOT / "scripts/OAuthRefreshTests.swift").read_text()
+        (tests / "OAuthRefreshTests.swift").write_text(
+            fixture.replace("FIXTURE_PORT", str(server.server_port))
+        )
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            subprocess.run([
+                "xcodebuild", "-scheme", "MatrixRustSDK",
+                "-destination", f"platform=iOS Simulator,id={simulator}",
+                "-derivedDataPath", derived, "-jobs", "2", "-parallel-testing-enabled", "NO",
+                "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "test",
+            ], cwd=stage, check=True, timeout=900)
+        finally:
+            server.shutdown()
+            thread.join()
+        if server.retries != 1:
+            raise ValueError("Generated Swift callback did not complete exactly one retry")
+
+
 def main(source, bundle):
-    rust = os.environ["RUST_VERSION"]
-    tag = os.environ["RC_TAG"]
-    upstream = output("git", "rev-parse", "HEAD", cwd=source)
     manifest = json.loads((ROOT / "patches/source.json").read_text())
+    rust = os.environ.get("RUST_VERSION", manifest["rustToolchain"])
+    tag = os.environ.get("RC_TAG", manifest["releaseTag"])
+    upstream = output("git", "rev-parse", "HEAD", cwd=source)
     if upstream != manifest["upstreamRevision"] or rust != manifest["rustToolchain"]:
         raise ValueError("Unexpected Rust source revision or toolchain")
-
-    phone_patch = ROOT / "patches/atum-phone.patch"
-    if sha256(phone_patch) != manifest["patchSHA256"]:
-        raise ValueError("patches/atum-phone.patch digest does not match patches/source.json")
+    if tag != manifest["releaseTag"]:
+        raise ValueError("Unexpected release tag")
     if sha256(source / "LICENSE") != manifest["licenseSHA256"]:
         raise ValueError("Unexpected upstream license")
 
+    patches = [
+        ROOT / "patches/atum-phone.patch",
+        ROOT / "patches/atum-oauth-custody.patch",
+        ROOT / "patches/atum-oauth-external-refresh.patch",
+    ]
+    pinned = json.loads((ROOT / "patches/atum-oauth-custody-build-receipt.json").read_text())
+    if pinned["upstreamRevision"] != upstream:
+        raise ValueError("Receipt does not match the pinned SDK")
+    expected = [manifest["patchSHA256"], manifest["custodyPatchSHA256"],
+                manifest["externalRefreshPatchSHA256"]]
+    for patch, digest in zip(patches, expected, strict=True):
+        if sha256(patch) != digest:
+            raise ValueError(f"Digest mismatch for {patch.name}")
+    for patch in patches[:2]:
+        if sha256(patch) != pinned["patchSHA256"][patch.name]:
+            raise ValueError(f"Receipt mismatch for {patch.name}")
+
     def verify_files(key):
         for path, expected in manifest[key].items():
-            if sha256(source / path) != expected:
+            file = source / path
+            if expected is None:
+                if file.exists() or file.is_symlink():
+                    raise ValueError(f"{key} expected absent file {path}")
+            elif sha256(file) != expected:
                 raise ValueError(f"{key} mismatch for {path}")
 
-    patches = [
-        phone_patch,
-        ROOT / "patches/atum-oauth-custody.patch",
-    ]
+    def apply(*files):
+        subprocess.run(["git", "apply", "--check", *files], cwd=source, check=True)
+        subprocess.run(["git", "apply", *files], cwd=source, check=True)
+
     verify_files("preimageSHA256")
-    subprocess.run(["git", "apply", *patches], cwd=source, check=True)
+    apply(*patches[:2])
     verify_files("patchedSHA256")
+    verify_files("postCustodySHA256")
+    apply(patches[2])
+    verify_files("postRefreshSHA256")
+    print(f"Verified and applied all three Atum patches for {tag}")
 
     # Pin the upstream xtask Swift build to the exact locked toolchain.
     xtask = source / "xtask/src/swift.rs"
@@ -119,6 +215,13 @@ def main(source, bundle):
             "struct OAuthValidatedEndpoints",
             "struct OAuthPendingExchange",
             "protocol OAuthIssuedTokenCustody",
+            "protocol OAuthTokenRefresher",
+            "enum OAuthTokenRefreshOutcome",
+            "func refresh(userId: String, rejectedAccessToken: String)",
+            "func setOauthTokenRefresher(",
+            "func activateExternalOauthRefresh(",
+            "func retireExternalOauthRefresh(",
+            "case sessionRejected",
             "protocol OAuthExchangeJournal",
             "enum OAuthExchangeRecovery",
             "func urlForCombinedOauth(",
@@ -136,13 +239,16 @@ def main(source, bundle):
         if remote not in package:
             raise ValueError("Unexpected remote binary target")
         (stage / "Package.swift").write_text(package.replace(remote, f'path: "{FRAMEWORK}"'))
-        subprocess.run([
-            "xcodebuild", "-scheme", "MatrixRustSDK",
-            "-destination", "generic/platform=iOS Simulator",
-            "-derivedDataPath", Path(temporary) / "derived",
-            "-jobs", "2", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO",
-            "build",
-        ], cwd=stage, check=True)
+        derived = Path(temporary) / "derived"
+        for platform in ("iOS Simulator", "iOS"):
+            subprocess.run([
+                "xcodebuild", "-scheme", "MatrixRustSDK",
+                "-destination", f"generic/platform={platform}",
+                "-derivedDataPath", derived,
+                "-jobs", "2", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO",
+                "build",
+            ], cwd=stage, check=True)
+        test_bindings(stage, derived)
 
         shutil.copytree(stage / "Sources", bundle / "Sources")
         archive = bundle / f"{FRAMEWORK}.zip"
@@ -169,6 +275,8 @@ def main(source, bundle):
             "xcode": output("xcodebuild", "-version"),
             "targets": list(TARGETS),
             "swiftSimulatorLink": "passed",
+            "swiftDeviceLink": "passed",
+            "swiftExternalRefreshTest": "passed",
             "zipSHA256": checksum,
             "generatedSwiftSHA256": {
                 path.name: sha256(path) for path in sorted(swift_sources.glob("*.swift"))

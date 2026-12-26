@@ -22,9 +22,22 @@ use the upstream package.
 | `26.10.15-atum.3-rc2` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `c5a49dd643423151cef826218fbbd0abbe255230c019e41b0d5d6973d7515c52` |
 | `26.10.15-atum.3-rc3` | `26.10.15` | `97a1589b70bd122c1d66e0d68ea008d8554076a5` | iOS 26 arm64 device + arm64 simulator | `2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f` |
 | `26.12.17-atum.1` | `26.12.17` | `997dd25af8db25ae7464a55f9bef20052bfb8185` | iOS 26 arm64 device + arm64 simulator | `4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519` |
+| `26.12.17-atum.2` (staged) | `26.12.17` | `997dd25af8db25ae7464a55f9bef20052bfb8185` | iOS 26 arm64 device + arm64 simulator | `RC_CHECKSUM_PENDING` |
 
 Releases are immutable: a fix ships as a new tag (`-atum.2`, …), never as a
 replaced asset.
+
+## External OAuth refresh
+
+Version `26.12.17-atum.2` adds [external refresh](patches/atum-oauth-external-refresh.patch)
+after phone and OAuth custody. Configure `setOauthTokenRefresher(refresher:)`
+before building the app client. Verify the login pair, then call
+`activateExternalOauthRefresh()` to remove the SDK refresh token. Call
+`retireExternalOauthRefresh()` before teardown. Both operations are synchronous.
+The callback must keep only a weak reference to its owner and must never call
+authenticated SDK APIs. Only a confirmed session rejection ends the session.
+A throw, cancellation or 30-second timeout is transient. Keep the extension
+without a provider and with automatic refresh disabled.
 
 ## Verify
 
