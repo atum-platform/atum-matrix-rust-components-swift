@@ -55,7 +55,7 @@ jobs:
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --lib error::tests
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --test integration external_refresh
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --test integration refresh_token::
-          cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --test integration sync_service::external_refresh
+          cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --test integration sync_service::test_external_refresh
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk --features testing --test integration send_queue::test_media_upload_retry_with_proxy_52x_status_codes
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --lib room_list_service::tests
           cargo "+$RUST_VERSION" test --locked -p matrix-sdk-ui --test integration room_list_service::

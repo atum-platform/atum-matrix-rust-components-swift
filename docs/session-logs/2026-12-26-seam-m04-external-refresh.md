@@ -28,3 +28,21 @@ It is added only to the temporary package. The release job checks the input
 revision, patch digests, generated Swift files and archive against the receipt.
 Verify the published tag points to the matching generated-source commit before
 adopting the package. Keep the existing package pin until then.
+
+## Cross-family review fixes
+
+A source review against the pinned SDK found two faults in the new Rust tests.
+Neither changes SDK or binding code.
+
+- `matrix_sdk_test::async_test` rejects any function whose name does not start
+  with `test_`, so the new tests could not compile. All of them now carry the
+  prefix, and the sync service selector in the workflow follows the new name.
+- A logged-in client reads `m.secret_storage.default_key` from the homeserver
+  during E2EE setup. The tests asserted an exact total of received requests,
+  which that background read breaks. They now count `whoami` requests by path
+  and assert that nothing reaches `auth_metadata` or `/oauth2/`.
+
+The patch and its digests were regenerated from the post-custody tree. The
+regeneration reproduced the previous patch byte for byte before the edits.
+Sparse preparation passed again. No Rust build or test ran locally, so the
+hosted jobs remain the first compile of this patch.

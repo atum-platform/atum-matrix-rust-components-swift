@@ -32,7 +32,7 @@
   },
   "releaseTag": "26.12.17-atum.2",
   "custodyPatchSHA256": "88380e0c24c68f7e691118cee6f8c9468ef0b451493b0ad0f6c11072f5bc4dbb",
-  "externalRefreshPatchSHA256": "ace9bc595819fb5b81eb2a765b9b1d3c3f8a3a20d296a29261010be985051a58",
+  "externalRefreshPatchSHA256": "a8f8ba8f09da8d5421b7033d23c70545fb2b42f5c42ce155dcdb9957e04a515c",
   "postCustodySHA256": {
     "bindings/matrix-sdk-ffi/src/client.rs": "3662858f169baecd574e0a6ff08e00fbf28e92671ee6f8aa598e532b17c9c24d",
     "bindings/matrix-sdk-ffi/src/client_builder.rs": "edbf934606cc7ed10fd424f53fc514b9fbc87ff6c693d1ed303e19e510b4d6eb",
@@ -49,14 +49,14 @@
   "postRefreshSHA256": {
     "bindings/matrix-sdk-ffi/src/client.rs": "45fb2cc6dfe8f45e2d4b40f1c3906d94d8b2985415ab9238d54afa2db2eca6b0",
     "bindings/matrix-sdk-ffi/src/client_builder.rs": "f0ffdcef4a6d66c2c4ceac66e86d495b6da3ff872654af7b29fd0eb54fd14443",
-    "crates/matrix-sdk-ui/tests/integration/sync_service.rs": "c5c5c6d0a2f62517b724353f756c6e898c8fda2d27914695009f4cce79d25dbd",
+    "crates/matrix-sdk-ui/tests/integration/sync_service.rs": "a91828b912be5d163659b3f483431e248f55000324468b4cc1f6b6e103be334e",
     "crates/matrix-sdk/src/authentication/mod.rs": "3a7615acb9e053a5999eba4754b87ace95e0aa5c4943bda075071f76036dab32",
     "crates/matrix-sdk/src/authentication/oauth/error.rs": "2ce386ec6e42bb222c42b51400052b6947ad2df25bdee60b65bb03e61c7ea050",
     "crates/matrix-sdk/src/authentication/oauth/mod.rs": "90baf24cf21bc1e9b83b0a53ada5380f2e3309b2a9a60bf02a4120a3ec9a66ca",
-    "crates/matrix-sdk/src/authentication/oauth/tests.rs": "948fdbe884522391ee85e44e1f0d12726250d37f390e37bc6ed4d238c0dcb8e5",
+    "crates/matrix-sdk/src/authentication/oauth/tests.rs": "66c257b190a81a29567b8642bae040ee9e9451ee70fe8daed3f73ba0d5419b4a",
     "crates/matrix-sdk/src/error.rs": "da36480c3c55d99c4ee1a7d66081d1b23bdda522d43a603b07e2ad371dd6cd75",
-    "crates/matrix-sdk/tests/integration/external_refresh.rs": "dee05749733bdcba4c2da0c7d22800baad79558f8a67d2770ff868f697bd375d",
+    "crates/matrix-sdk/tests/integration/external_refresh.rs": "e4a5cfbf26c784962d5d4ff0a6cd23478d6d55ee8d7b344084afcf518658b986",
     "crates/matrix-sdk/tests/integration/main.rs": "f454a045f785fc7bb154f845edaa881d0a18ea504b0381565607f3610e09cf64",
-    "crates/matrix-sdk/tests/integration/send_queue.rs": "c98fc560274b125efe11b361f4c55aea5f9179bb12e5f10647cafff0c0357d3e"
+    "crates/matrix-sdk/tests/integration/send_queue.rs": "f885c1ab8381abc61fcb05de033125ca60beb4771faa0d19f8bfa1756ccbf653"
   }
 }

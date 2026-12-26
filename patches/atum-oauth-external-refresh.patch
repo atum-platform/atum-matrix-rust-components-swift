@@ -131,7 +131,7 @@ index a3db52854be03b371420dfa7491b51571b55a1e9..d325cdd5499f83b173f4ce75200ad621
          Ok(Arc::new(
              Client::new(sdk_client, builder.session_delegate, store_path, cache_path).await?,
 diff --git a/crates/matrix-sdk-ui/tests/integration/sync_service.rs b/crates/matrix-sdk-ui/tests/integration/sync_service.rs
-index a83ae14395b06e758554bf254319e9408a67c995..776563148db52d96e2bb608bf02320601c1e55f6 100644
+index a83ae14395b06e758554bf254319e9408a67c995..8162b6c894ccdb79d43e5b8bf028f8be080a4baf 100644
 --- a/crates/matrix-sdk-ui/tests/integration/sync_service.rs
 +++ b/crates/matrix-sdk-ui/tests/integration/sync_service.rs
 @@ -465,3 +465,58 @@ async fn test_sync_service_offline_mode_restarting() {
@@ -140,7 +140,7 @@ index a83ae14395b06e758554bf254319e9408a67c995..776563148db52d96e2bb608bf0232060
  }
 +
 +#[async_test]
-+async fn external_refresh_sync_service_resumes_after_transient_failure() {
++async fn test_external_refresh_sync_service_resumes_after_transient_failure() {
 +    use std::sync::atomic::{AtomicBool, Ordering};
 +    use matrix_sdk::authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome};
 +
@@ -452,10 +452,10 @@ index 705acfa75978b1f8c4291db34dee0e1d378ef664..6bdbe33c72901804c1ea2b604e9b76b8
          // cross-process lock, checking the session hash, or reading the refresh
          // token. This request can stall for a long time when the OS suspends
 diff --git a/crates/matrix-sdk/src/authentication/oauth/tests.rs b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171ae065aaef 100644
+index 06fbb6a21ca890074f176db915e0957266e0ee20..12041296b5508546b64ed48bf7831fea196cea02 100644
 --- a/crates/matrix-sdk/src/authentication/oauth/tests.rs
 +++ b/crates/matrix-sdk/src/authentication/oauth/tests.rs
-@@ -1860,3 +1860,247 @@ fn test_supports_device_authorization_grant() {
+@@ -1860,3 +1860,252 @@ fn test_supports_device_authorization_grant() {
      without_endpoint.device_authorization_endpoint = None;
      assert!(!supports_device_authorization_grant(&without_endpoint));
  }
@@ -484,7 +484,7 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +    }
 +
 +    #[async_test]
-+    async fn admission_and_retirement_never_fall_back_to_native_exchange() {
++    async fn test_admission_and_retirement_never_fall_back_to_native_exchange() {
 +        let server = MatrixMockServer::new().await;
 +        let client = server.client_builder().logged_in_with_oauth().build().await;
 +        let oauth = client.oauth();
@@ -508,11 +508,16 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +        reject_current(&client);
 +        assert_transient(oauth.refresh_access_token().await);
 +        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
-+        assert!(server.received_requests().await.unwrap().is_empty());
++        // E2EE setup may read account data in the background. Nothing may
++        // reach the authorization server.
++        assert!(server.received_requests().await.unwrap().iter().all(|request| {
++            let path = request.url.path();
++            !path.contains("auth_metadata") && !path.starts_with("/oauth2/")
++        }));
 +    }
 +
 +    #[async_test]
-+    async fn invalid_bearers_and_callback_errors_are_transient() {
++    async fn test_invalid_bearers_and_callback_errors_are_transient() {
 +        assert!(!format!("{:?}", replacement("private-value")).contains("private-value"));
 +        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
 +        let oauth = client.oauth();
@@ -544,7 +549,7 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +    }
 +
 +    #[async_test]
-+    async fn overlapping_waiters_share_failure_and_late_call_rechecks_rejection() {
++    async fn test_overlapping_waiters_share_failure_and_late_call_rechecks_rejection() {
 +        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
 +        let oauth = client.oauth();
 +        let calls = Arc::new(AtomicU64::new(0));
@@ -591,7 +596,7 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +    }
 +
 +    #[async_test]
-+    async fn in_flight_response_cannot_overwrite_newer_tokens_or_cross_retirement() {
++    async fn test_in_flight_response_cannot_overwrite_newer_tokens_or_cross_retirement() {
 +        for scenario in ["valid", "rejected", "retire", "retire-terminal"] {
 +            let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
 +            let oauth = client.oauth();
@@ -643,7 +648,7 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +    }
 +
 +    #[tokio::test]
-+    async fn timeout_releases_waiters_and_discards_late_response() {
++    async fn test_timeout_releases_waiters_and_discards_late_response() {
 +        let client = MockClientBuilder::new(None).logged_in_with_oauth().build().await;
 +        let oauth = client.oauth();
 +        let (send, receive) = tokio::sync::oneshot::channel::<Outcome>();
@@ -674,7 +679,7 @@ index 06fbb6a21ca890074f176db915e0957266e0ee20..859a88ebf8e52fbaf4b0659a4215171a
 +
 +    #[cfg(all(feature = "e2e-encryption", feature = "sqlite"))]
 +    #[async_test]
-+    async fn restore_still_reloads_a_mismatched_store_hash() -> anyhow::Result<()> {
++    async fn test_restore_still_reloads_a_mismatched_store_hash() -> anyhow::Result<()> {
 +        let server = MatrixMockServer::new().await;
 +        let dir = tempfile::tempdir()?;
 +        let build = || server.client_builder().unlogged()
@@ -720,10 +725,10 @@ index b4cc5b829972941bc188845a210cffb21f6150f6..3035855cbe1906279e06112c133a7d7e
                  OAuthError::RefreshToken(RequestTokenError::ServerResponse(error_response))
 diff --git a/crates/matrix-sdk/tests/integration/external_refresh.rs b/crates/matrix-sdk/tests/integration/external_refresh.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37ee2eb196
+index 0000000000000000000000000000000000000000..631ecbf1d10d35ef1e3d95c83ee136dfa511d429
 --- /dev/null
 +++ b/crates/matrix-sdk/tests/integration/external_refresh.rs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,243 @@
 +use std::sync::{
 +    Arc,
 +    atomic::{AtomicUsize, Ordering},
@@ -754,17 +759,19 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +    client
 +}
 +
-+async fn only_whoami(server: &MatrixMockServer, count: usize) {
++// E2EE setup may read account data in the background, so count by path.
++async fn whoami_count(server: &MatrixMockServer) -> usize {
 +    let requests = server.received_requests().await.unwrap();
-+    assert_eq!(requests.len(), count);
-+    for request in requests {
-+        assert_eq!(request.method.as_str(), "GET");
-+        assert_eq!(request.url.path(), "/_matrix/client/v3/account/whoami");
-+    }
++    // Nothing may reach the authorization server.
++    assert!(requests.iter().all(|request| {
++        let path = request.url.path();
++        !path.contains("auth_metadata") && !path.starts_with("/oauth2/")
++    }));
++    requests.iter().filter(|request| request.url.path() == "/_matrix/client/v3/account/whoami").count()
 +}
 +
 +#[async_test]
-+async fn single_pull_retries_with_access_only_and_no_native_exchange() {
++async fn test_single_pull_retries_with_access_only_and_no_native_exchange() {
 +    let server = MatrixMockServer::new().await;
 +    let client = automatic(&server).await;
 +    let oauth = client.oauth();
@@ -791,11 +798,11 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +    assert!(tokens.refresh_token.is_none());
 +    assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
 +    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
-+    only_whoami(&server, 2).await;
++    assert_eq!(whoami_count(&server).await, 2);
 +}
 +
 +#[async_test]
-+async fn confirmed_rejection_is_always_hard_and_never_retried() {
++async fn test_confirmed_rejection_is_always_hard_and_never_retried() {
 +    for soft in [false, true] {
 +        let server = MatrixMockServer::new().await;
 +        let client = automatic(&server).await;
@@ -809,12 +816,12 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +                if matches!(*e, OAuthError::ExternalSessionRejected)));
 +        assert!(matches!(changes.try_recv(), Ok(SessionChange::UnknownToken(data)) if !data.soft_logout));
 +        assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
-+        only_whoami(&server, 1).await;
++        assert_eq!(whoami_count(&server).await, 1);
 +    }
 +}
 +
 +#[async_test]
-+async fn second_401_does_not_reenter_refresh_or_prove_revocation() {
++async fn test_second_401_does_not_reenter_refresh_or_prove_revocation() {
 +    let server = MatrixMockServer::new().await;
 +    let client = automatic(&server).await;
 +    let calls = Arc::new(AtomicUsize::new(0));
@@ -834,11 +841,11 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +    assert_eq!(calls.load(Ordering::SeqCst), 1);
 +    assert_eq!(changes.try_recv(), Ok(SessionChange::TokensRefreshed));
 +    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
-+    only_whoami(&server, 2).await;
++    assert_eq!(whoami_count(&server).await, 2);
 +}
 +
 +#[async_test]
-+async fn callback_error_and_retirement_do_not_sign_out_or_fall_back() {
++async fn test_callback_error_and_retirement_do_not_sign_out_or_fall_back() {
 +    let server = MatrixMockServer::new().await;
 +    let client = automatic(&server).await;
 +    let calls = Arc::new(AtomicUsize::new(0));
@@ -860,11 +867,11 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +        client.oauth().retire_external_refresh();
 +    }
 +    assert_eq!(calls.load(Ordering::SeqCst), 1);
-+    only_whoami(&server, 2).await;
++    assert_eq!(whoami_count(&server).await, 2);
 +}
 +
 +#[async_test]
-+async fn ten_concurrent_401s_including_late_reply_share_one_pull() {
++async fn test_ten_concurrent_401s_including_late_reply_share_one_pull() {
 +    let server = MatrixMockServer::new().await;
 +    let client = automatic(&server).await;
 +    let calls = Arc::new(AtomicUsize::new(0));
@@ -899,7 +906,7 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +        }));
 +    }
 +    timeout(Duration::from_secs(10), async {
-+        while server.received_requests().await.unwrap().len() < 10 {
++        while whoami_count(&server).await < 10 {
 +            tokio::task::yield_now().await;
 +        }
 +        release.notify_one();
@@ -908,11 +915,11 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +        }
 +    }).await.unwrap();
 +    assert_eq!(calls.load(Ordering::SeqCst), 1);
-+    only_whoami(&server, 20).await;
++    assert_eq!(whoami_count(&server).await, 20);
 +}
 +
 +#[async_test]
-+async fn dropped_http_caller_does_not_cancel_adoption() {
++async fn test_dropped_http_caller_does_not_cancel_adoption() {
 +    let server = MatrixMockServer::new().await;
 +    let client = automatic(&server).await;
 +    let entered = Arc::new(Notify::new());
@@ -943,11 +950,11 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +    assert_eq!(timeout(Duration::from_secs(5), changes.recv()).await.unwrap().unwrap(),
 +        SessionChange::TokensRefreshed);
 +    assert_eq!(client.access_token().as_deref(), Some(NEW));
-+    only_whoami(&server, 1).await;
++    assert_eq!(whoami_count(&server).await, 1);
 +}
 +
 +#[async_test]
-+async fn disabled_without_provider_preserves_original_logout_flag() {
++async fn test_disabled_without_provider_preserves_original_logout_flag() {
 +    for soft in [true, false] {
 +        let server = MatrixMockServer::new().await;
 +        let client = server.client_builder().unlogged().build().await;
@@ -962,7 +969,7 @@ index 0000000000000000000000000000000000000000..242f84af5c7b2ab90ad091cd036abe37
 +            Some(ruma::api::error::ErrorKind::UnknownToken(data)) if data.soft_logout == soft));
 +        assert!(matches!(changes.try_recv(), Ok(SessionChange::UnknownToken(data)) if data.soft_logout == soft));
 +        assert_eq!(client.session_tokens(), Some(tokens));
-+        only_whoami(&server, 1).await;
++        assert_eq!(whoami_count(&server).await, 1);
 +    }
 +}
 diff --git a/crates/matrix-sdk/tests/integration/main.rs b/crates/matrix-sdk/tests/integration/main.rs
@@ -978,7 +985,7 @@ index e06c4e5353f593bcb82874d32a484acb61e4f435..fc329eefdf93c5b275ac252c12768c2b
  mod latest_event;
  mod matrix_auth;
 diff --git a/crates/matrix-sdk/tests/integration/send_queue.rs b/crates/matrix-sdk/tests/integration/send_queue.rs
-index 8db642be2babf99512d63a8bf6608dfeafb1b52e..89562c8d34fa163bdd09d82645cabd133d720121 100644
+index 8db642be2babf99512d63a8bf6608dfeafb1b52e..8ee80263146436a202d7f9f5940c5c27f9222824 100644
 --- a/crates/matrix-sdk/tests/integration/send_queue.rs
 +++ b/crates/matrix-sdk/tests/integration/send_queue.rs
 @@ -5184,3 +5184,59 @@ async fn test_cant_edit_attachment_in_non_joined_room() {
@@ -987,7 +994,7 @@ index 8db642be2babf99512d63a8bf6608dfeafb1b52e..89562c8d34fa163bdd09d82645cabd13
  }
 +
 +#[async_test]
-+async fn external_refresh_send_only_failure_retries_the_same_transaction() {
++async fn test_external_refresh_send_only_failure_retries_the_same_transaction() {
 +    use std::sync::atomic::{AtomicBool, Ordering};
 +    use matrix_sdk::authentication::oauth::{OAuthError, OAuthTokenRefreshOutcome};
 +
